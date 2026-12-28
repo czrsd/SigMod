@@ -14,6 +14,8 @@ import {
     pkceChallenge,
     randomToken,
     readAdminConfig,
+    resolveLocalDevRequestOrigin,
+    resolveReturnOrigin,
     safeEqual,
 } from './security';
 import { HttpError } from '../common';
@@ -39,9 +41,23 @@ const oauthRateLimit = rateLimit({
     message: { error: 'Too many requests' },
 });
 
-router.get('/auth/discord', oauthRateLimit, async (_req, res, next) => {
+router.get('/auth/discord', oauthRateLimit, async (req, res, next) => {
     try {
         const config = readAdminConfig();
+        const redirectHostname = new URL(config.redirectUri).hostname;
+        const requestOrigin = resolveLocalDevRequestOrigin(req, config);
+        if (requestOrigin) {
+            const requestUrl = new URL(requestOrigin);
+            if (requestUrl.hostname !== redirectHostname) {
+                requestUrl.hostname = redirectHostname;
+                if (config.allowedOrigins.includes(requestUrl.origin)) {
+                    res.redirect(302, `${requestUrl.origin}/api/v5/admin/auth/discord`);
+                    return;
+                }
+            }
+        }
+        const returnOrigin =
+            requestOrigin && new URL(requestOrigin).hostname === redirectHostname ? requestOrigin : config.adminOrigin;
         const state = randomToken(32);
         const browser = randomToken(32);
         const verifier = randomToken(48);
@@ -49,6 +65,7 @@ router.get('/auth/discord', oauthRateLimit, async (_req, res, next) => {
             stateHash: hash(state),
             browserHash: hash(browser),
             verifier,
+            ...(config.localDev ? { returnOrigin } : {}),
             expiresAt: new Date(Date.now() + OAUTH_TTL_MS),
         });
         res.cookie(txCookie(config.secureCookie), browser, { ...cookieOptions(config, OAUTH_TTL_MS), httpOnly: true });
@@ -75,21 +92,27 @@ router.get('/auth/discord/callback', oauthRateLimit, async (req, res, next) => {
         return;
     }
     res.clearCookie(txCookie(config.secureCookie), cookieOptions(config));
-    const fail = (): void => {
-        res.redirect(302, `${config.adminOrigin}/admin/?adminAuth=error`);
+    const fail = (targetOrigin = config.adminOrigin): void => {
+        res.redirect(302, `${targetOrigin}/admin/?adminAuth=error`);
     };
     const state = typeof req.query.state === 'string' && req.query.state.length <= 128 ? req.query.state : '';
     const code = typeof req.query.code === 'string' && req.query.code.length <= 2048 ? req.query.code : '';
     const browser = getCookieToken(req, txCookie(config.secureCookie));
-    if (!state || !code || !browser) {
+    if (!state || !browser) {
         fail();
         return;
     }
 
+    let returnOrigin = config.adminOrigin;
     try {
         const tx = await AdminOAuthTransactionModel.findOneAndDelete({ stateHash: hash(state) });
         if (!tx || tx.expiresAt <= new Date() || !safeEqual(tx.browserHash, hash(browser))) {
             fail();
+            return;
+        }
+        returnOrigin = resolveReturnOrigin(config, tx.returnOrigin);
+        if (!code) {
+            fail(returnOrigin);
             return;
         }
         const tokenResponse = await axios.post(
@@ -110,7 +133,7 @@ router.get('/auth/discord/callback', oauthRateLimit, async (req, res, next) => {
         );
         const accessToken = tokenResponse.data?.access_token;
         if (typeof accessToken !== 'string' || accessToken.length > 4096) {
-            fail();
+            fail(returnOrigin);
             return;
         }
         const discord = await axios.get('https://discord.com/api/users/@me', {
@@ -120,7 +143,7 @@ router.get('/auth/discord/callback', oauthRateLimit, async (req, res, next) => {
         });
         const discordId = discord.data?.id;
         if (typeof discordId !== 'string' || discordId !== config.adminId) {
-            fail();
+            fail(returnOrigin);
             return;
         }
         const now = new Date();
@@ -143,16 +166,16 @@ router.get('/auth/discord/callback', oauthRateLimit, async (req, res, next) => {
         });
         res.cookie(config.cookieName, token, { ...cookieOptions(config, IDLE_MS) });
         auditAdminAction('login', discordId);
-        res.redirect(302, `${config.adminOrigin}/admin/`);
+        res.redirect(302, `${returnOrigin}/admin/`);
     } catch {
-        fail();
+        fail(returnOrigin);
     }
 });
 
 router.get('/auth/session', async (req, res, next) => {
     try {
         const config = readAdminConfig();
-        if (req.get('origin') && !exactOrigin(req, config.adminOrigin)) {
+        if (req.get('origin') && !exactOrigin(req, config.allowedOrigins)) {
             jsonError(res, 403, 'Forbidden');
             return;
         }
@@ -190,7 +213,7 @@ router.get('/auth/session', async (req, res, next) => {
 router.post('/auth/logout', async (req, res, next) => {
     try {
         const config = readAdminConfig();
-        if (!exactOrigin(req, config.adminOrigin)) {
+        if (!exactOrigin(req, config.allowedOrigins)) {
             jsonError(res, 403, 'Forbidden');
             return;
         }

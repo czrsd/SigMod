@@ -11,10 +11,6 @@ class SigModApp {
         this.readiness = new DomReadiness(this.resources.child('readiness'));
         this.host = new HostResolver(this.resources.child('host'), this.logger);
         this.backend = new BackendClient(this);
-        this.keybindUsage = new KeybindUsage(this);
-        this.resources.add(() => this.keybindUsage.destroy());
-        this.settingsUsage = new SettingsUsageSync(this);
-        this.resources.add(() => this.settingsUsage.destroy());
         this.remoteContent = new RemoteContentController(this);
         this.resources.add(() => this.remoteContent.destroy());
         this.dependencies = new OptionalDependencyLoader(this.resources.child('dependencies'), this.logger);
@@ -80,6 +76,7 @@ class SigModApp {
         }
 
         try {
+            this.fixTournamentAuth();
             this.host.start();
             this.exportCompatibility();
             this.createFeatureSkeleton();
@@ -98,7 +95,6 @@ class SigModApp {
             }
             this.remoteContent.start();
             this.backend.connect();
-            this.settingsUsage.start();
             this.starting = false;
             this.started = true;
             this.logConsoleInfo();
@@ -138,6 +134,31 @@ class SigModApp {
         console.info('Mounted features', featureStatus);
         console.info('Tip: use window.__sigmodApp.resources.snapshot() to inspect active resources.');
         if (typeof console.groupEnd === 'function') console.groupEnd();
+    }
+    fixTournamentAuth() {
+        if (!location.pathname.includes('tournament')) return;
+
+        // Sigmally's auth/preload code expects the main page's leaderboards on tournament pages too.
+        const scope = this.resources.child('tournament-auth');
+        const lists = ['top-winners__list', 'top-users__list'].map((className) => {
+            const existing = document.querySelector(`.${className}`);
+            if (existing) return existing;
+            const placeholder = createElement('div', { className });
+            placeholder.hidden = true;
+            document.body.append(placeholder);
+            scope.add(() => placeholder.remove());
+            return placeholder;
+        });
+        const [winners, users] = lists;
+        const cleanupWhenLoaded = () => {
+            if (winners.children.length >= 10 && users.textContent.length > 0) scope.dispose();
+        };
+        const observer = new MutationObserver(cleanupWhenLoaded);
+        for (const list of lists) {
+            observer.observe(list, { childList: true, subtree: true, characterData: true });
+        }
+        scope.add(() => observer.disconnect());
+        cleanupWhenLoaded();
     }
     async handleDiscordLoginCallback() {
         const params = new URLSearchParams(window.location.search);
@@ -181,7 +202,6 @@ class SigModApp {
         const previous = {
             sigmod: window.sigmod,
             gameSettings: window.gameSettings,
-            sendPlay: window.sendPlay,
             sendChat: window.sendChat,
             sendMouseMove: window.sendMouseMove,
             sigModWsHandler: window.sigModWsHandler,
@@ -318,23 +338,8 @@ class SigModApp {
         window.addEventListener('sigmod:register-extension', handleRegisterEvent);
         document.addEventListener('sigmod:register-extension', handleRegisterEvent);
         window.dispatchEvent(new CustomEvent('sigmod:ready', { detail: sigmodFacade }));
-        const sendPlay = (data) => {
-            try {
-                const payload = typeof data === 'string' ? JSON.parse(data) : data;
-                return isObject(payload) && (app.host.adapter?.sendPlay(payload) ?? false);
-            } catch (error) {
-                app.logger.warnOnce('compat-send-play', 'Ignoring invalid play data', error);
-                return false;
-            }
-        };
         const sendChat = (message) => app.sendChat(message);
         const sendMouseMove = (x, y) => app.host.adapter?.sendMove(x, y) ?? false;
-        let compatStatsGeneration = 0;
-        const stopCompatStatsPing = () => {
-            for (const [name, child] of app.resources.children) {
-                if (name.startsWith('compat-stats-ping-')) child.dispose();
-            }
-        };
         const sigModWsHandler = {
             get handshake() {
                 return app.host.adapter?.isReady() ?? false;
@@ -346,13 +351,6 @@ class SigModApp {
                 return app.host.adapter?.protocol?.opcodes?.incoming ?? new Uint8Array(256);
             },
             sendPacket: (packet) => app.host.adapter?.protocol?.send(packet) ?? false,
-            sendStatsPing: () => app.host.adapter?.sendStatsPing?.() ?? false,
-            startStatsPing: () => {
-                stopCompatStatsPing();
-                const scope = app.resources.child(`compat-stats-ping-${++compatStatsGeneration}`);
-                scope.interval(() => app.host.adapter?.sendStatsPing?.(), TIMING.serverStatsPing);
-            },
-            stopStatsPing: stopCompatStatsPing,
             clearOwnCells: () => {
                 const protocol = app.host.adapter?.protocol;
                 const owned = protocol?.owned;
@@ -362,7 +360,6 @@ class SigModApp {
                 return true;
             },
         };
-        window.sendPlay = sendPlay;
         window.sendChat = sendChat;
         window.sendMouseMove = sendMouseMove;
         window.sigModWsHandler = sigModWsHandler;
@@ -372,7 +369,6 @@ class SigModApp {
             if (window.sigmodRegisterExtension === registerOtherExtension) delete window.sigmodRegisterExtension;
             if (window.sigmod === sigmodFacade) window.sigmod = previous.sigmod;
             if (window.gameSettings === gameSettingsFacade) window.gameSettings = previous.gameSettings;
-            if (window.sendPlay === sendPlay) window.sendPlay = previous.sendPlay;
             if (window.sendChat === sendChat) window.sendChat = previous.sendChat;
             if (window.sendMouseMove === sendMouseMove) window.sendMouseMove = previous.sendMouseMove;
             if (window.sigModWsHandler === sigModWsHandler) window.sigModWsHandler = previous.sigModWsHandler;

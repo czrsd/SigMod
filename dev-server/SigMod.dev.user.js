@@ -28,7 +28,7 @@
 // @name:zh-CN   SigMod DEV - Sigmally 与 Agar.io 模组
 // @name:zh-TW   SigMod DEV - Sigmally 與 Agar.io 模組
 //
-// @version      11.0.1-dev
+// @version      11.0.2-dev
 //
 // @description     Advanced Sigmally mod: Rapid feed macro, split tricks, live teammate radar, freeze line-splits, mouse macros & instant respawn.
 // @description:de  Erweiterter Sigmally-Mod: Rapid-Feed-Makro, Split-Tricks, Teammate-Party-Radar, Freeze-Linesplits, Maus-Makros und Instant-Respawn.
@@ -86,7 +86,7 @@
     };
     const BUILD = {
         version: 11,
-        release: '11.0.1',
+        release: '11.0.2',
         serverVersion: '5.0.0',
         settingsVersion: 3,
     };
@@ -134,7 +134,6 @@
         localization: 'SigModClient-localization',
     };
     const DEFAULT_SETTINGS = {
-        analytics: 'on',
         storageVersion: BUILD.settingsVersion,
         macros: {
             feedSpeed: 40,
@@ -903,34 +902,16 @@
                 partySize: Math.max(1, Math.round(Number(entry.partySize) || 1)),
             };
         }
-        legacyId(entry) {
-            return `legacy:${entry.at}:${entry.duration}:${entry.highestMass}:${entry.kills}:${entry.splitKills}:${entry.pelletsEaten}:${entry.splits}`;
-        }
-        legacySignature(entries) {
-            const value = JSON.stringify(entries);
-            let hash = 2166136261;
-            for (let index = 0; index < value.length; index += 1) {
-                hash ^= value.charCodeAt(index);
-                hash = Math.imul(hash, 16777619);
-            }
-            return `${entries.length}:${(hash >>> 0).toString(36)}`;
-        }
         ready() {
             if (this.databasePromise) return this.databasePromise;
             this.databasePromise = this.openDatabase()
                 .then(async (database) => {
                     this.database = database;
-                    const legacyChanged = await this.migrateLegacy(database);
-                    if (legacyChanged) await this.rebuildSummary(database);
-                    else await this.ensureSummary(database);
+                    await this.ensureSummary(database);
                     return database;
                 })
                 .catch((error) => {
-                    this.logger?.warnOnce(
-                        'statistics-database',
-                        'IndexedDB statistics are unavailable; using the legacy local fallback',
-                        error
-                    );
+                    this.logger?.warnOnce('statistics-database', 'IndexedDB statistics are unavailable', error);
                     return null;
                 });
             return this.databasePromise;
@@ -965,56 +946,11 @@
                 request.addEventListener('blocked', () => reject(new Error('Statistics database upgrade is blocked')), { once: true });
             });
         }
-        readLegacy() {
-            const value = readLocalJson(STORAGE.statsHistory, []);
-            return Array.isArray(value) ? value.map((item) => this.normalize(item)).filter(Boolean) : [];
-        }
-        async migrateLegacy(database) {
-            const legacy = this.readLegacy();
-            if (!legacy.length) return false;
-            const signature = this.legacySignature(legacy);
-            return new Promise((resolve, reject) => {
-                const transaction = database.transaction([STORAGE.statsMatchStore, STORAGE.statsMetaStore], 'readwrite');
-                const store = transaction.objectStore(STORAGE.statsMatchStore);
-                const meta = transaction.objectStore(STORAGE.statsMetaStore);
-                let changed = false;
-                const marker = meta.get('legacy-migration');
-                marker.addEventListener('success', () => {
-                    if (marker.result?.value === signature) return;
-                    for (const entry of legacy) {
-                        const id = this.legacyId(entry);
-                        const request = store.getKey(id);
-                        request.addEventListener('success', () => {
-                            if (request.result !== void 0) return;
-                            changed = true;
-                            store.put({ ...entry, id });
-                        });
-                    }
-                    meta.put({
-                        key: 'legacy-migration',
-                        value: signature,
-                    });
-                });
-                transaction.addEventListener('complete', () => resolve(changed), {
-                    once: true,
-                });
-                transaction.addEventListener(
-                    'abort',
-                    () => reject(transaction.error ?? new Error('Legacy statistics migration was aborted')),
-                    {
-                        once: true,
-                    }
-                );
-                transaction.addEventListener('error', () => reject(transaction.error ?? new Error('Unable to migrate legacy statistics')), {
-                    once: true,
-                });
-            });
-        }
         async add(entry) {
             const normalized = this.normalize(entry);
             if (!normalized) return false;
             const database = await this.ready();
-            if (!database) return this.addLegacyFallback(normalized);
+            if (!database) return false;
             try {
                 let nextSummary = null;
                 await new Promise((resolve, reject) => {
@@ -1049,22 +985,9 @@
                 }
                 return true;
             } catch (error) {
-                this.logger?.warnOnce(
-                    'statistics-save-match',
-                    'Unable to save match history to IndexedDB; using the legacy local fallback',
-                    error
-                );
-                return this.addLegacyFallback(normalized);
-            }
-        }
-        addLegacyFallback(entry) {
-            const history = this.readLegacy();
-            history.push(entry);
-            if (!writeLocalJson(STORAGE.statsHistory, history.slice(-240))) {
-                this.logger?.warnOnce('statistics-legacy-fallback', 'Unable to save local match history');
+                this.logger?.warnOnce('statistics-save-match', 'Unable to save match history to IndexedDB', error);
                 return false;
             }
-            return true;
         }
         async getRecent(limit = 120) {
             const safeLimit = Math.max(1, Math.min(500, Math.round(Number(limit) || 120)));
@@ -1072,7 +995,7 @@
                 return this.recentCache.slice(-safeLimit);
             }
             const database = await this.ready();
-            if (!database) return this.readLegacy().slice(-safeLimit);
+            if (!database) return [];
             if (this.recentCache && (safeLimit <= this.recentCache.length || this.recentCacheComplete)) {
                 return this.recentCache.slice(-safeLimit);
             }
@@ -1100,13 +1023,13 @@
                 });
             }).catch((error) => {
                 this.logger?.warnOnce('statistics-read-recent', 'Unable to read recent match history', error);
-                return this.readLegacy().slice(-safeLimit);
+                return [];
             });
         }
         async getSummary() {
             if (this.summaryCache) return { ...this.summaryCache };
             const database = await this.ready();
-            if (!database) return this.summarize(this.readLegacy());
+            if (!database) return this.emptySummary();
             if (this.summaryCache) return { ...this.summaryCache };
             try {
                 const value = await new Promise((resolve, reject) => {
@@ -1124,7 +1047,7 @@
                 return await this.rebuildSummary(database);
             } catch (error) {
                 this.logger?.warnOnce('statistics-summary', 'Unable to read statistics summary', error);
-                return this.summarize(this.readLegacy());
+                return this.emptySummary();
             }
         }
         normalizeSummary(value) {
@@ -1218,11 +1141,6 @@
                 summary.pingTotal += item.averagePing;
                 summary.pingCount += 1;
             }
-            return summary;
-        }
-        summarize(items) {
-            const summary = this.emptySummary();
-            for (const item of items) this.accumulate(summary, item);
             return summary;
         }
         close() {
@@ -1711,13 +1629,8 @@
         }
         load() {
             let source;
-            let imported = false;
             try {
                 source = this.storage.getItem(this.key);
-                if (!source) {
-                    source = this.storage.getItem(STORAGE.legacySettings);
-                    imported = Boolean(source);
-                }
             } catch (error) {
                 this.logger.warn('Unable to read settings; defaults were loaded', error);
                 return this.value;
@@ -1744,98 +1657,13 @@
                 return this.value;
             }
             if (sourceVersion < BUILD.settingsVersion) this.backup(source, `v${sourceVersion}`);
-            const migrated = this.migrate(parsed, sourceVersion);
-            const merged = mergeKnown(this.defaults, migrated);
+            const merged = mergeKnown(this.defaults, parsed);
             this.value = this.normalize(merged);
             this.savedKeys = extractKeybindsFromSettings(this.value);
-            if ((imported || JSON.stringify(this.value) !== source) && !this.flush()) return this.value;
-            this.restoreLegacy();
+            if (JSON.stringify(this.value) !== source) this.flush();
             return this.value;
         }
-        restoreLegacy() {
-            try {
-                const source = this.storage.getItem(STORAGE.legacySettings);
-                if (!source) return;
-                const parsed = JSON.parse(source);
-                const version = Number(parsed?.storageVersion);
-                if (!isObject(parsed) || version <= 1 || version > BUILD.settingsVersion || !Number.isFinite(version)) return;
-                let restored;
-                const backups = Array.from({ length: this.storage.length }, (_, index) => this.storage.key(index))
-                    .filter((key) => key?.startsWith(`${STORAGE.settingsBackupPrefix}-v1-`))
-                    .sort()
-                    .reverse();
-                for (const key of backups) {
-                    try {
-                        const raw = this.storage.getItem(key);
-                        const value = JSON.parse(raw);
-                        if (
-                            value?.storageVersion === 1 &&
-                            ['macros', 'game', 'themes', 'settings', 'chat', 'modAccount'].every((path) => isObject(value[path]))
-                        ) {
-                            restored = raw;
-                            break;
-                        }
-                    } catch {}
-                }
-                if (!restored) {
-                    const value = this.normalize(mergeKnown(this.defaults, this.migrate(parsed, version)));
-                    const bindings = value.macros.mouse.bindings;
-                    value.macros.mouse = {
-                        left: bindings.find((binding) => binding.button === 0)?.action ?? null,
-                        right: bindings.find((binding) => binding.button === 2)?.action ?? null,
-                    };
-                    value.macros.keys.saveImage = null;
-                    value.settings.analytics = value.analytics;
-                    value.storageVersion = 1;
-                    restored = JSON.stringify(value);
-                }
-                if (this.backup(source, 'before-storage-migration')) this.storage.setItem(STORAGE.legacySettings, restored);
-            } catch (error) {
-                this.logger.warn('Unable to restore legacy settings', error);
-            }
-        }
-        migrate(input, sourceVersion) {
-            if (!isObject(input)) return clone(this.defaults);
-            const value = clone(input);
-            if (value.themes) delete value.themes.showZigPopup;
-            if (sourceVersion <= 1) {
-                value.analytics ?? (value.analytics = value.settings?.analytics);
-                if (value.macros?.feedSpeed !== void 0) {
-                    value.macros.feedSpeed = Number(value.macros.feedSpeed);
-                }
-                if (value.macros?.keys?.line?.instantSplit !== void 0) {
-                    value.macros.keys.line.instantSplit = Number(value.macros.keys.line.instantSplit);
-                }
-                if (value.settings?.pingDuration !== void 0) {
-                    value.settings.pingDuration = Number(value.settings.pingDuration);
-                }
-            }
-            if (isObject(value.macros?.mouse)) {
-                const mouse = value.macros.mouse;
-                const bindings = Array.isArray(mouse.bindings) ? mouse.bindings.filter(isObject) : [];
-                for (const [legacyKey, button] of [
-                    ['left', 0],
-                    ['right', 2],
-                ]) {
-                    if (own(mouse, legacyKey) && !bindings.some((binding) => binding.button === button)) {
-                        bindings.push({ button, action: mouse[legacyKey] });
-                    }
-                }
-                value.macros.mouse = { bindings };
-            }
-            if (own(value, 'virusImage') && !value.game?.virusImage) {
-                value.game ?? (value.game = {});
-                value.game.virusImage = value.virusImage;
-            }
-            if (own(value, 'deathScreenPos') && !value.settings?.deathScreenPos) {
-                value.settings ?? (value.settings = {});
-                value.settings.deathScreenPos = value.deathScreenPos;
-            }
-            value.storageVersion = BUILD.settingsVersion;
-            return value;
-        }
         normalize(value) {
-            value.analytics = value.analytics === 'off' ? 'off' : 'on';
             const normalizeBinding = (rawBinding) => {
                 const binding = unwrapSettingScalar(rawBinding);
                 if (binding === null || binding === '' || binding === void 0) return null;
@@ -2106,8 +1934,7 @@
             }
             const previous = this.storage.getItem(this.key);
             if (previous) this.backup(previous, 'before-import');
-            const migrated = this.migrate(clone(input), sourceVersion);
-            const merged = mergeKnown(this.defaults, migrated);
+            const merged = mergeKnown(this.defaults, clone(input));
             const next = this.normalize(merged);
             this.savedKeys = extractKeybindsFromSettings(next);
             replaceInPlace(this.value, next);
@@ -2279,7 +2106,10 @@
         ownsKeyEvent(event) {
             if (this.app.host.adapter?.kind !== 'sigfix') return false;
             for (const path of this.supportedKeys) {
-                if (this.owns('keys', path) && keybindMatchesEvent(event, this.app.settingsStore.get(`macros.keys.${path}`))) return true;
+                const binding = unwrapSettingScalar(this.app.settingsStore.get(`macros.keys.${path}`));
+                if (!this.owns('keys', path) || !keybindMatchesEvent(event, binding)) continue;
+                if ([...this.claims].some((claim) => claim.api === this.app.host.adapter.api && claim.keys.has(path))) return true;
+                if (typeof event.key === 'string' && event.key.toLowerCase() === binding.toLowerCase()) return true;
             }
             return false;
         }
@@ -3060,19 +2890,37 @@
             this.emit('leaderboard-text', entries);
         }
     }
+    const PROTOCOL_EVENTS = [
+        'open',
+        'close',
+        'error',
+        'packet',
+        'owned-cell',
+        'play-state',
+        'play-sent',
+        'border',
+        'chat',
+        'leaderboard',
+        'leaderboard-position',
+        'leaderboard-time',
+        'leaderboard-text',
+        'kill',
+        'world-update',
+        'password-required',
+        'stats',
+    ];
+    const applyMovementOverride = (override, x, y) => {
+        if (!override) return { x, y };
+        if (override.lock === 'horizontal') return { x, y: override.y };
+        if (override.lock === 'vertical') return { x: override.x, y };
+        return { x: override.x, y: override.y };
+    };
     const readWorldBorder = (reader) => {
         const left = reader.float64LE();
         const top = reader.float64LE();
         const right = reader.float64LE();
         const bottom = reader.float64LE();
-        return {
-            left,
-            top,
-            right,
-            bottom,
-            width: right - left,
-            height: bottom - top,
-        };
+        return { left, top, right, bottom, width: right - left, height: bottom - top };
     };
     const readChatMessage = (reader) => {
         reader.skip(1);
@@ -3081,8 +2929,67 @@
         const blue = reader.uint8();
         const name = reader.utf8z();
         const message = reader.utf8z();
-        const color = `#${rgbToHex(red, green, blue)}`;
-        return { name: name.trim() || 'Unnamed', message, color };
+        return { name: name.trim() || 'Unnamed', message, color: `#${rgbToHex(red, green, blue)}` };
+    };
+    const readStatsPacket = (reader) => {
+        try {
+            return JSON.parse(reader.utf8z(1e4, true));
+        } catch {
+            return null;
+        }
+    };
+    const remainingBuffer = (reader) => {
+        const start = reader.view.byteOffset + reader.offset;
+        const end = reader.view.byteOffset + reader.view.byteLength;
+        return reader.view.buffer.slice(start, end);
+    };
+    const readWorldKillCount = (reader, message) => {
+        const killCount = reader.uint16LE();
+        if (killCount > 1e4 || killCount * 8 > reader.remaining) {
+            throw new RangeError(message);
+        }
+        return killCount;
+    };
+    const recordKill = (state, playerName) => {
+        if (!playerName || state.killedPlayers.has(playerName)) return;
+        state.killedPlayers.add(playerName);
+        state.emit('kill', { name: playerName });
+    };
+    const syncPlayState = (state, playing) => {
+        const isPlaying = Boolean(playing);
+        if (state.lastPlayState !== isPlaying) {
+            state.lastPlayState = isPlaying;
+            state.emit('play-state', isPlaying);
+        }
+    };
+    const isSigFixConnectionOpen = (connection) => Boolean(connection?.handshake && connection?.ws?.readyState === WebSocket.OPEN);
+    const decodeCommonPacket = (handler, opcode, reader) => {
+        switch (opcode) {
+            case OPCODE.border:
+                handler.onBorderPacket(readWorldBorder(reader));
+                return true;
+            case OPCODE.chat:
+                handler.emit('chat', readChatMessage(reader));
+                return true;
+            case OPCODE.leaderboardText:
+                handler.leaderboard.decodeText(reader);
+                return true;
+            case OPCODE.leaderboardFfa:
+                if (handler.emitRawLeaderboard) {
+                    handler.emit('leaderboard', remainingBuffer(reader));
+                }
+                handler.leaderboard.decodePosition(reader);
+                return true;
+            case OPCODE.passwordRequired:
+                handler.emit('password-required');
+                return true;
+            case OPCODE.stats: {
+                handler.onStatsPacket(reader);
+                return true;
+            }
+            default:
+                return false;
+        }
     };
     class NativeProtocol extends Emitter {
         constructor(socket, resources, logger) {
@@ -3113,34 +3020,26 @@
                             const jsonStr = decoder.decode(view.subarray(1, view.length - 1));
                             const playData = JSON.parse(jsonStr);
                             protocol.emit('play-sent', playData);
-                        } catch {}
+                        } catch (error) {
+                            protocol.logger.warnOnce('native-play-parse', 'Unable to parse outgoing play payload', error);
+                        }
                     }
                 }
                 if (!protocol.movementOverride || !protocol.isMovementPacket(data)) {
                     return protocol.rawSend(data);
                 }
                 const override = protocol.movementOverride;
-                let targetX = override.x;
-                let targetY = override.y;
+                let target = { x: override.x, y: override.y };
                 if (override.lock === 'horizontal' || override.lock === 'vertical') {
                     try {
                         const reader = new PacketReader(data);
                         reader.skip(1);
-                        const mouseX = reader.int32LE();
-                        const mouseY = reader.int32LE();
-                        if (override.lock === 'horizontal') {
-                            targetX = mouseX;
-                            targetY = override.y;
-                        } else if (override.lock === 'vertical') {
-                            targetX = override.x;
-                            targetY = mouseY;
-                        }
+                        target = applyMovementOverride(override, reader.int32LE(), reader.int32LE());
                     } catch {
-                        targetX = override.x;
-                        targetY = override.y;
+                        target = { x: override.x, y: override.y };
                     }
                 }
-                return protocol.rawSend(protocol.createMovePacket(targetX, targetY));
+                return protocol.rawSend(protocol.createMovePacket(target.x, target.y));
             };
             resources.patch(socket, 'send', sendFacade);
             resources.listen(socket, 'open', () => this.emit('open'));
@@ -3186,22 +3085,8 @@
         }
         sendMove(x, y) {
             if (!this.canSend()) return false;
-            const override = this.movementOverride;
-            let targetX = x;
-            let targetY = y;
-            if (override) {
-                if (override.lock === 'horizontal') {
-                    targetX = x;
-                    targetY = override.y;
-                } else if (override.lock === 'vertical') {
-                    targetX = override.x;
-                    targetY = y;
-                } else {
-                    targetX = override.x;
-                    targetY = override.y;
-                }
-            }
-            return this.send(this.createMovePacket(targetX, targetY));
+            const target = applyMovementOverride(this.movementOverride, x, y);
+            return this.send(this.createMovePacket(target.x, target.y));
         }
         createMovePacket(x, y) {
             const int32 = (value) => clamp(Number.isFinite(Number(value)) ? Math.trunc(Number(value)) : 0, -2147483648, 2147483647);
@@ -3273,6 +3158,7 @@
             this.emit('handshake');
         }
         decode(opcode, reader) {
+            if (decodeCommonPacket(this, opcode, reader)) return;
             switch (opcode) {
                 case OPCODE.ownedCell: {
                     const id = reader.uint32LE();
@@ -3289,28 +3175,8 @@
                     this.resetMatchTracking();
                     this.emit('play-state', false);
                     break;
-                case 18:
-                    break;
-                case OPCODE.border:
-                    this.decodeBorder(reader);
-                    break;
-                case OPCODE.chat:
-                    this.decodeChat(reader);
-                    break;
-                case OPCODE.leaderboardText:
-                    this.leaderboard.decodeText(reader);
-                    break;
-                case OPCODE.leaderboardFfa:
-                    this.leaderboard.decodePosition(reader);
-                    break;
                 case OPCODE.move:
                     this.decodeWorld(reader);
-                    break;
-                case OPCODE.passwordRequired:
-                    this.emit('password-required');
-                    break;
-                case OPCODE.stats:
-                    this.decodeStats(reader);
                     break;
             }
         }
@@ -3319,10 +3185,7 @@
             this.leaderboard.finish();
         }
         decodeWorld(reader) {
-            const killCount = reader.uint16LE();
-            if (killCount > 1e4 || killCount * 8 > reader.remaining) {
-                throw new RangeError('Invalid world kill count');
-            }
+            const killCount = readWorldKillCount(reader, 'Invalid world kill count');
             for (let index = 0; index < killCount; index += 1) {
                 const killerId = reader.uint32LE();
                 const killedId = reader.uint32LE();
@@ -3414,21 +3277,14 @@
             this.snapshotDirty = true;
             const snapshot = this.worldSnapshot();
             this.emit('world-update', snapshot);
-            const isPlaying = Boolean(snapshot.playing);
-            if (this.lastPlayState !== isPlaying) {
-                this.lastPlayState = isPlaying;
-                this.emit('play-state', isPlaying);
-            }
+            syncPlayState(this, snapshot.playing);
         }
         trackKill(killerId, killedId) {
             if (!this.owned.has(killerId)) return;
             const killedCell = this.cells.get(killedId);
             if (!killedCell || killedCell.eject || killedCell.pellet) return;
             if (this.owned.has(killedId)) return;
-            const playerName = killedCell.name;
-            if (!playerName || this.killedPlayers.has(playerName)) return;
-            this.killedPlayers.add(playerName);
-            this.emit('kill', { name: playerName });
+            recordKill(this, killedCell.name);
         }
         worldSnapshot() {
             if (!this.snapshotDirty && this.snapshotCache) return this.snapshotCache;
@@ -3470,20 +3326,13 @@
             this.snapshotDirty = false;
             return this.snapshotCache;
         }
-        decodeBorder(reader) {
-            this.border = readWorldBorder(reader);
+        onBorderPacket(border) {
+            this.border = border;
             this.emit('border', this.border);
         }
-        decodeChat(reader) {
-            this.emit('chat', readChatMessage(reader));
-        }
-        decodeStats(reader) {
-            let stats;
-            try {
-                stats = JSON.parse(reader.utf8z(1e4, true));
-            } catch {
-                return;
-            }
+        onStatsPacket(reader) {
+            const stats = readStatsPacket(reader);
+            if (stats === null) return;
             if (Number.isFinite(stats?.playing)) this.playerCount = stats.playing;
             if (this.statsPingStarted !== null) {
                 this.latency = performance.now() - this.statsPingStarted;
@@ -3593,25 +3442,7 @@
             const generation = ++this.socketGeneration;
             const scope = this.resources.child(`socket-${generation}`);
             this.protocol = new NativeProtocol(socket, scope, this.logger);
-            for (const type of [
-                'open',
-                'close',
-                'error',
-                'packet',
-                'owned-cell',
-                'play-state',
-                'play-sent',
-                'border',
-                'chat',
-                'leaderboard',
-                'leaderboard-position',
-                'leaderboard-time',
-                'leaderboard-text',
-                'kill',
-                'world-update',
-                'password-required',
-                'stats',
-            ]) {
+            for (const type of PROTOCOL_EVENTS) {
                 scope.add(
                     this.protocol.on(type, (payload) => {
                         if (generation === this.socketGeneration && this.captureGameSockets) this.emit(type, payload);
@@ -3676,33 +3507,47 @@
             this.leaderboard = new LeaderboardTracker((type, payload) => this.emit(type, payload));
             this.killedPlayers = /* @__PURE__ */ new Set();
             this.lastOwnedCount = 0;
+            this.emitRawLeaderboard = true;
             this.snapshotCache = null;
             this.snapshotDirty = true;
         }
         isReady() {
             if (!HostResolver.isSigFixApi(this.api)) return false;
-            const connection = this.api.net.connections.get(this.api.world.selected);
-            return Boolean(connection?.handshake && connection?.ws?.readyState === WebSocket.OPEN);
+            return isSigFixConnectionOpen(this.api.net.connections.get(this.api.world.selected));
         }
         invalidateSnapshot() {
             this.snapshotDirty = true;
+        }
+        onBorderPacket(border) {
+            this.invalidateSnapshot();
+            this.emit('border', border);
+        }
+        onStatsPacket(reader) {
+            this.invalidateSnapshot();
+            const stats = readStatsPacket(reader);
+            if (stats === null) return;
+            const snapshot = this.snapshot();
+            if (Number.isFinite(snapshot.latency) && snapshot.latency >= 0) {
+                stats.latency = snapshot.latency;
+            }
+            this.emit('stats', stats);
+        }
+        runReadyAction(logKey, logMessage, action) {
+            if (!this.isReady()) return false;
+            try {
+                return action() !== false;
+            } catch (error) {
+                this.logger.warnOnce(logKey, logMessage, error);
+                return false;
+            }
         }
         start() {
             const adapter = this;
             const originalMove = this.api.net.move;
             const moveFacade = function (view, x, y) {
                 if (adapter.movementOverride && view === adapter.api.world.selected) {
-                    const override = adapter.movementOverride;
-                    let targetX = override.x;
-                    let targetY = override.y;
-                    if (override.lock === 'horizontal') {
-                        targetX = x;
-                        targetY = override.y;
-                    } else if (override.lock === 'vertical') {
-                        targetX = override.x;
-                        targetY = y;
-                    }
-                    return originalMove.call(this, view, targetX, targetY);
+                    const target = applyMovementOverride(adapter.movementOverride, x, y);
+                    return originalMove.call(this, view, target.x, target.y);
                 }
                 return originalMove.call(this, view, x, y);
             };
@@ -3744,8 +3589,8 @@
             try {
                 const reader = new PacketReader(data);
                 const opcode = reader.uint8();
-                const packet = { opcode, buffer: data };
-                this.emit('packet', packet);
+                this.emit('packet', { opcode, buffer: data });
+                if (decodeCommonPacket(this, opcode, reader)) return;
                 switch (opcode) {
                     case OPCODE.move:
                         this.invalidateSnapshot();
@@ -3757,11 +3602,7 @@
                         const snapshot = this.snapshot();
                         const split = this.lastOwnedCount > 0 && snapshot.ownedCount > this.lastOwnedCount;
                         this.emit('owned-cell', { id, split });
-                        const isPlaying = Boolean(snapshot.playing);
-                        if (this.lastPlayState !== isPlaying) {
-                            this.lastPlayState = isPlaying;
-                            this.emit('play-state', isPlaying);
-                        }
+                        syncPlayState(this, snapshot.playing);
                         this.lastOwnedCount = snapshot.ownedCount;
                         break;
                     }
@@ -3770,44 +3611,8 @@
                         this.killedPlayers.clear();
                         this.lastOwnedCount = 0;
                         this.leaderboard.finish();
-                        if (this.lastPlayState !== false) {
-                            this.lastPlayState = false;
-                            this.emit('play-state', false);
-                        }
+                        syncPlayState(this, false);
                         break;
-                    case OPCODE.border:
-                        this.invalidateSnapshot();
-                        this.emit('border', readWorldBorder(reader));
-                        break;
-                    case OPCODE.chat:
-                        this.emit('chat', readChatMessage(reader));
-                        break;
-                    case OPCODE.leaderboardText:
-                        this.leaderboard.decodeText(reader);
-                        break;
-                    case OPCODE.leaderboardFfa: {
-                        this.emit('leaderboard', this.remainingBuffer(reader));
-                        this.leaderboard.decodePosition(reader);
-                        break;
-                    }
-                    case OPCODE.passwordRequired:
-                        this.emit('password-required');
-                        break;
-                    case OPCODE.stats: {
-                        this.invalidateSnapshot();
-                        let stats;
-                        try {
-                            stats = JSON.parse(reader.utf8z(1e4, true));
-                        } catch {
-                            break;
-                        }
-                        const snapshot = this.snapshot();
-                        if (Number.isFinite(snapshot.latency) && snapshot.latency >= 0) {
-                            stats.latency = snapshot.latency;
-                        }
-                        this.emit('stats', stats);
-                        break;
-                    }
                 }
             } catch (error) {
                 this.logger.warnOnce('sigfix-packet-bridge', 'Unable to inspect a SigFix packet', error);
@@ -3852,8 +3657,7 @@
             return count ? { x: x / count, y: y / count } : null;
         }
         decodeBridgeWorld(reader) {
-            const killCount = reader.uint16LE();
-            if (killCount > 1e4 || killCount * 8 > reader.remaining) throw new RangeError('Invalid SigFix world kill count');
+            const killCount = readWorldKillCount(reader, 'Invalid SigFix world kill count');
             let ownedIds = null;
             let ownedHashes = null;
             if (killCount > 0) {
@@ -3870,43 +3674,30 @@
                 if (killedCell.hash !== void 0 && killedCell.hash !== null && ownedHashes?.has(killedCell.hash)) {
                     continue;
                 }
-                const playerName = String(killedCell.name ?? '').trim();
-                if (!playerName || this.killedPlayers.has(playerName)) continue;
-                this.killedPlayers.add(playerName);
-                this.emit('kill', { name: playerName });
+                recordKill(this, String(killedCell.name ?? '').trim());
             }
             const snapshot = this.snapshot();
             this.lastOwnedCount = snapshot.ownedCount;
             this.emit('world-update', snapshot);
-            const isPlaying = Boolean(snapshot.playing);
-            if (this.lastPlayState !== isPlaying) {
-                this.lastPlayState = isPlaying;
-                this.emit('play-state', isPlaying);
-            }
-        }
-        remainingBuffer(reader) {
-            const start = reader.view.byteOffset + reader.offset;
-            const end = reader.view.byteOffset + reader.view.byteLength;
-            return reader.view.buffer.slice(start, end);
+            syncPlayState(this, snapshot.playing);
         }
         snapshot() {
             const { world, net } = this.api;
             const selected = world.selected;
+            const vision = world.views.get(selected);
+            const connection = net.connections.get(selected);
+            const connected = isSigFixConnectionOpen(connection);
             if (!this.snapshotDirty && this.snapshotCache && this.snapshotCache.selectedView === selected) {
-                const vision2 = world.views.get(selected);
-                const connection2 = net.connections.get(selected);
-                this.snapshotCache.connected = Boolean(connection2?.handshake && connection2?.ws?.readyState === WebSocket.OPEN);
-                this.snapshotCache.position = this.averageOwnedPosition(selected, vision2?.owned);
+                this.snapshotCache.connected = connected;
+                this.snapshotCache.position = this.averageOwnedPosition(selected, vision?.owned);
                 return {
                     ...this.snapshotCache,
-                    playing: vision2 ? this.snapshotCache.playing : false,
+                    playing: vision ? this.snapshotCache.playing : false,
                     position: this.snapshotCache.position ? { ...this.snapshotCache.position } : null,
                     border: this.snapshotCache.border ? { ...this.snapshotCache.border } : null,
                 };
             }
-            const vision = world.views.get(selected);
             const owned = vision?.owned ?? [];
-            const connection = net.connections.get(selected);
             let totalOwned = 0;
             let totalScore = 0;
             for (const [viewId, otherVision] of world.views) {
@@ -3927,7 +3718,7 @@
                   }
                 : null;
             this.snapshotCache = {
-                connected: Boolean(connection?.handshake && connection?.ws?.readyState === WebSocket.OPEN),
+                connected,
                 playing: totalOwned > 0,
                 selectedView: selected,
                 position,
@@ -3945,69 +3736,30 @@
             };
         }
         sendPlay(data) {
-            if (!this.isReady()) return false;
-            try {
+            return this.runReadyAction('sigfix-send-play', 'Unable to send play through SigFix', () => {
                 this.api.net.play(this.api.world.selected, data);
-                return true;
-            } catch (error) {
-                this.logger.warnOnce('sigfix-send-play', 'Unable to send play through SigFix', error);
-                return false;
-            }
+            });
         }
         sendChat(message) {
-            if (!this.isReady()) return false;
-            try {
+            return this.runReadyAction('sigfix-send-chat', 'Unable to send chat through SigFix', () => {
                 this.api.net.chat(String(message), this.api.world.selected);
-                return true;
-            } catch (error) {
-                this.logger.warnOnce('sigfix-send-chat', 'Unable to send chat through SigFix', error);
-                return false;
-            }
+            });
         }
         sendMove(x, y) {
-            if (!this.isReady()) return false;
-            let targetX = x;
-            let targetY = y;
-            if (this.movementOverride) {
-                if (this.movementOverride.lock === 'horizontal') {
-                    targetX = x;
-                    targetY = this.movementOverride.y;
-                } else if (this.movementOverride.lock === 'vertical') {
-                    targetX = this.movementOverride.x;
-                    targetY = y;
-                } else {
-                    targetX = this.movementOverride.x;
-                    targetY = this.movementOverride.y;
-                }
-            }
-            try {
-                this.api.net.move(this.api.world.selected, targetX, targetY);
-                return true;
-            } catch (error) {
-                this.logger.warnOnce('sigfix-send-move', 'Unable to send movement through SigFix', error);
-                return false;
-            }
+            return this.runReadyAction('sigfix-send-move', 'Unable to send movement through SigFix', () => {
+                const target = applyMovementOverride(this.movementOverride, x, y);
+                this.api.net.move(this.api.world.selected, target.x, target.y);
+            });
         }
         sendAction(action) {
-            if (!this.isReady()) return false;
-            const method = {
-                split: 'split',
-                eject: 'w',
-                qDown: 'qdown',
-                qUp: 'qup',
-            }[action];
+            const method = { split: 'split', eject: 'w', qDown: 'qdown', qUp: 'qup' }[action];
             if (!method || typeof this.api.net[method] !== 'function') return false;
-            try {
+            return this.runReadyAction(`sigfix-send-${action}`, 'Unable to send action through SigFix', () => {
                 this.api.net[method](this.api.world.selected);
-                return true;
-            } catch (error) {
-                this.logger.warnOnce(`sigfix-send-${action}`, 'Unable to send action through SigFix', error);
-                return false;
-            }
+            });
         }
         respawn() {
-            if (!this.isReady()) return false;
-            try {
+            return this.runReadyAction('sigfix-respawn', 'Unable to respawn through SigFix API', () => {
                 const view = this.api.world?.selected;
                 if (view === void 0) return false;
                 const name = typeof this.api.input?.name === 'function' ? this.api.input.name(view) : '';
@@ -4020,10 +3772,8 @@
                     this.api.net.play(view, playData);
                     return true;
                 }
-            } catch (error) {
-                this.logger.warnOnce('sigfix-respawn', 'Unable to respawn through SigFix API', error);
-            }
-            return false;
+                return false;
+            });
         }
         setMovementOverride(position) {
             this.movementOverride = position;
@@ -4204,631 +3954,6 @@
             this.disconnect();
             this.resources.dispose();
             this.clear();
-        }
-    }
-    class KeybindUsage {
-        constructor(app2) {
-            this.app = app2;
-            this.storage = app2.settingsStore.storage;
-            this.key = 'SigModClient-keybind-usage-v1';
-            this.pending = { uses: [], changes: [] };
-            this.lastBindings = this.bindings();
-            this.supported = false;
-            this.destroyed = false;
-            this.resources = app2.resources.child('keybind-usage');
-            this.saveTimer = null;
-            this.enabled = () => this.app.settings.analytics !== 'off';
-            this.resources.add(() => clearTimeout(this.saveTimer));
-            this.resources.add(app2.settingsStore.onChange((path) => this.settingsChanged(path)));
-            this.resources.add(
-                app2.backend.on('open', () => {
-                    this.supported = false;
-                })
-            );
-            this.resources.add(
-                app2.backend.on('close', () => {
-                    this.supported = false;
-                })
-            );
-            this.resources.add(
-                app2.backend.on('usage-capabilities', (value) => {
-                    this.supported = value?.keybindUsage === 1;
-                    if (this.supported) void this.flush();
-                })
-            );
-            this.resources.add(app2.backend.on('keybind-usage-ack', (batchId) => void this.acknowledge(batchId)));
-            this.resources.add(
-                app2.backend.on('keybind-usage-status', (value) => {
-                    this.app.logger.warnOnce(
-                        'keybind-usage-' + value?.status,
-                        'Keybind analytics report is pending: ' + (value?.status || 'unavailable')
-                    );
-                })
-            );
-            this.resources.interval(() => void this.flush(), 6e4);
-            this.resources.listen(window, 'pagehide', () => void this.persist());
-            this.resources.listen(document, 'visibilitychange', () => {
-                if (document.hidden) void this.persist();
-            });
-        }
-        read() {
-            const raw = this.storage.getItem(this.key);
-            if (!raw) return { version: 1, uses: [], changes: [] };
-            const value = JSON.parse(raw);
-            if (value?.version !== 1 || !Array.isArray(value.uses) || !Array.isArray(value.changes))
-                throw new Error('Invalid analytics outbox');
-            return value;
-        }
-        async locked(callback) {
-            try {
-                if (!navigator.locks?.request) return;
-                await navigator.locks.request(this.key, callback);
-            } catch {
-                this.app.logger.warnOnce('keybind-usage-storage', 'Keybind analytics could not be persisted; pending reports will retry.');
-            }
-        }
-        save() {
-            if (this.saveTimer) return;
-            this.saveTimer = setTimeout(() => {
-                this.saveTimer = null;
-                void this.persist();
-            }, 2e3);
-        }
-        merge(outbox) {
-            for (const item of this.pending.uses) {
-                const previous = outbox.uses.find(
-                    (entry) => entry.action === item.action && entry.input === item.input && entry.binding === item.binding
-                );
-                if (previous) previous.count += item.count;
-                else outbox.uses.push({ ...item });
-            }
-            for (const item of this.pending.changes) {
-                const previous = outbox.changes.find(
-                    (entry) =>
-                        entry.action === item.action &&
-                        JSON.stringify(entry.from) === JSON.stringify(item.from) &&
-                        JSON.stringify(entry.to) === JSON.stringify(item.to)
-                );
-                if (previous) previous.count += item.count;
-                else outbox.changes.push({ ...item });
-            }
-        }
-        write(outbox) {
-            this.storage.setItem(this.key, JSON.stringify(outbox));
-            this.pending.uses = [];
-            this.pending.changes = [];
-        }
-        persist() {
-            return this.locked(() => {
-                if (!this.enabled()) {
-                    this.pending = { uses: [], changes: [] };
-                    this.storage.removeItem(this.key);
-                    return;
-                }
-                const outbox = this.read();
-                this.merge(outbox);
-                this.write(outbox);
-            });
-        }
-        bindings() {
-            const values = {};
-            for (const path of Object.keys(SETTINGS_USAGE_SCHEMA.fields)) {
-                if (path.startsWith('macros.keys.')) values[path] = unwrapSettingScalar(this.app.settingsStore.get(path)) ?? null;
-            }
-            values['macros.mouse.bindings'] = (this.app.settingsStore.get('macros.mouse.bindings') || []).map(({ button, action }) => ({
-                button,
-                action: unwrapSettingScalar(action),
-            }));
-            return JSON.parse(JSON.stringify(values));
-        }
-        settingsChanged(path) {
-            if (path === 'analytics') {
-                if (!this.enabled()) {
-                    clearTimeout(this.saveTimer);
-                    this.saveTimer = null;
-                    this.pending = { uses: [], changes: [] };
-                    this.storage.removeItem(this.key);
-                    void this.locked(() => this.storage.removeItem(this.key));
-                } else this.lastBindings = this.bindings();
-                return;
-            }
-            if (!this.enabled()) return;
-            if (path !== null && path !== 'macros' && !path?.startsWith('macros.keys') && !path?.startsWith('macros.mouse')) return;
-            const next = this.bindings();
-            for (const [action, to] of Object.entries(next)) {
-                const from = this.lastBindings[action] ?? null;
-                if (JSON.stringify(from) !== JSON.stringify(to)) this.pending.changes.push({ action, from, to, count: 1 });
-            }
-            this.lastBindings = next;
-            this.save();
-        }
-        record(action, binding, input = 'keyboard') {
-            if (this.destroyed || !this.enabled()) return;
-            const value = String(binding ?? '');
-            const entry = this.pending.uses.find((item) => item.action === action && item.input === input && item.binding === value);
-            if (entry) entry.count += 1;
-            else this.pending.uses.push({ action, input, binding: value, count: 1 });
-            this.save();
-        }
-        flush() {
-            return this.locked(() => {
-                if (!this.enabled()) {
-                    this.pending = { uses: [], changes: [] };
-                    this.storage.removeItem(this.key);
-                    return;
-                }
-                const outbox = this.read();
-                this.merge(outbox);
-                if (this.supported && !this.destroyed && !outbox.inFlight && (outbox.uses.length || outbox.changes.length)) {
-                    const identity = JSON.parse(this.storage.getItem('SigModClient-settings-usage-v1') || 'null');
-                    if (typeof identity?.installationId === 'string') {
-                        const batch = {
-                            batchId: crypto.randomUUID(),
-                            installationId: identity.installationId,
-                            day: /* @__PURE__ */ new Date().toISOString().slice(0, 10),
-                            uses: [],
-                            changes: [],
-                        };
-                        for (const type of ['uses', 'changes']) {
-                            while (outbox[type].length && batch[type].length < 100) {
-                                const item = outbox[type][0];
-                                batch[type].push(item);
-                                if (new TextEncoder().encode(JSON.stringify(batch)).length > 90 * 1024) {
-                                    batch[type].pop();
-                                    break;
-                                }
-                                outbox[type].shift();
-                            }
-                        }
-                        if (batch.uses.length || batch.changes.length) outbox.inFlight = batch;
-                    }
-                }
-                if (outbox.inFlight && !outbox.inFlight.day) outbox.inFlight.day = /* @__PURE__ */ new Date().toISOString().slice(0, 10);
-                this.write(outbox);
-                if (this.supported && !this.destroyed && outbox.inFlight) this.app.backend.send('keybind-usage', outbox.inFlight);
-            });
-        }
-        async acknowledge(batchId) {
-            await this.locked(() => {
-                const outbox = this.read();
-                this.merge(outbox);
-                if (outbox.inFlight?.batchId === batchId) outbox.inFlight = null;
-                this.write(outbox);
-            });
-            if (!this.destroyed && this.supported) void this.flush();
-        }
-        destroy() {
-            void this.persist();
-            this.destroyed = true;
-            this.resources.dispose();
-        }
-    }
-    const SETTINGS_USAGE_SCHEMA = {
-        version: 1,
-        settingsSchemaVersion: 3,
-        fields: {
-            'localization.language': { type: 'language', default: 'en' },
-            'macros.feedSpeed': { type: 'number', default: 40 },
-            'macros.keys.rapidFeed': { type: 'nullableString', default: 'w' },
-            'macros.keys.respawn': { type: 'nullableString', default: 'b' },
-            'macros.keys.ping': { type: 'nullableString', default: 'r' },
-            'macros.keys.location': { type: 'nullableString', default: 'y' },
-            'macros.keys.splits.double': { type: 'nullableString', default: 'd' },
-            'macros.keys.splits.triple': { type: 'nullableString', default: 'f' },
-            'macros.keys.splits.quad': { type: 'nullableString', default: 'g' },
-            'macros.keys.splits.doubleTrick': { type: 'nullableString', default: null },
-            'macros.keys.splits.selfTrick': { type: 'nullableString', default: null },
-            'macros.keys.line.horizontal': { type: 'nullableString', default: 's' },
-            'macros.keys.line.vertical': { type: 'nullableString', default: 't' },
-            'macros.keys.line.fixed': { type: 'nullableString', default: null },
-            'macros.keys.line.instantSplit': { type: 'number', default: 0 },
-            'macros.keys.toggle.menu': { type: 'nullableString', default: 'v' },
-            'macros.keys.toggle.chat': { type: 'nullableString', default: 'z' },
-            'macros.keys.toggle.names': { type: 'nullableString', default: null },
-            'macros.keys.toggle.skins': { type: 'nullableString', default: null },
-            'macros.keys.toggle.autoRespawn': { type: 'nullableString', default: null },
-            'macros.keys.toggle.party': { type: 'nullableString', default: null },
-            'macros.keys.toggle.hud': { type: 'nullableString', default: null },
-            'macros.mouse.bindings': { type: 'bindings', default: [] },
-            'game.font': { type: 'string', default: 'Ubuntu' },
-            'game.borderColor': { type: 'nullableString', default: null },
-            'game.foodColor': { type: 'nullableString', default: null },
-            'game.cellColor': { type: 'nullableString', default: null },
-            'game.virusImage': { type: 'string', default: '/assets/images/viruses/2.png' },
-            'game.shortenNames': { type: 'boolean', default: false },
-            'game.showLeaderboard': { type: 'boolean', default: true },
-            'game.hideOwnName': { type: 'boolean', default: false },
-            'game.botSkinsOnly': { type: 'boolean', default: false },
-            'game.showOwnSkinWithBots': { type: 'boolean', default: true },
-            'game.removeOutlines': { type: 'boolean', default: false },
-            'game.skins.original': { type: 'nullableString', default: null },
-            'game.skins.replacement': { type: 'nullableString', default: null },
-            'game.map.color': { type: 'nullableString', default: null },
-            'game.map.image': { type: 'string', default: '' },
-            'game.name.color': { type: 'nullableString', default: null },
-            'game.name.gradient.enabled': { type: 'boolean', default: false },
-            'game.name.gradient.left': { type: 'nullableString', default: null },
-            'game.name.gradient.right': { type: 'nullableString', default: null },
-            'themes.current': { type: 'string', default: 'Dark' },
-            'themes.inputBorderRadius': { type: 'nullableString', default: null },
-            'themes.menuBorderRadius': { type: 'nullableString', default: null },
-            'themes.inputBorder': { type: 'string', default: '1px' },
-            'themes.hideDiscordBtns': { type: 'boolean', default: false },
-            'themes.hideLangs': { type: 'boolean', default: false },
-            'themes.hideAds': { type: 'boolean', default: true },
-            'themes.showPromotions': { type: 'boolean', default: true },
-            'settings.tag': { type: 'nullableString', default: null },
-            'settings.partyPanel.x': { type: 'number', default: 4 },
-            'settings.partyPanel.y': { type: 'number', default: 300 },
-            'settings.showPartyPanel': { type: 'boolean', default: true },
-            'settings.partyScale': { type: 'number', default: 1 },
-            'settings.partyMaxWidth': { type: 'number', default: 240 },
-            'settings.partyBgColor': { type: 'string', default: 'rgba(0, 0, 0, 0.4)' },
-            'settings.partyTextColor': { type: 'string', default: '#fafafa' },
-            'settings.partyBorderColor': { type: 'string', default: 'transparent' },
-            'settings.partyBorderRadius': { type: 'number', default: 6 },
-            'settings.partyBlur': { type: 'number', default: 0 },
-            'settings.partyCompact': { type: 'boolean', default: false },
-            'settings.partySort': { type: 'string', default: 'index' },
-            'settings.partyHighlightSelf': { type: 'boolean', default: true },
-            'settings.partyShowSkins': { type: 'boolean', default: true },
-            'settings.partyShowScores': { type: 'boolean', default: true },
-            'settings.partyShowIndexes': { type: 'boolean', default: true },
-            'settings.partyShowHeader': { type: 'boolean', default: true },
-            'settings.partyShowHeaderTotals': { type: 'boolean', default: true },
-            'settings.partyShowPing': { type: 'boolean', default: false },
-            'settings.partyMaxMembers': { type: 'number', default: 10 },
-            'settings.pingDuration': { type: 'number', default: 2e3 },
-            'settings.autoRespawn': { type: 'boolean', default: false },
-            'settings.playTimer': { type: 'boolean', default: false },
-            'settings.mouseTracker': { type: 'boolean', default: false },
-            'settings.autoClaimCoins': { type: 'boolean', default: false },
-            'settings.showChallenges': { type: 'boolean', default: false },
-            'settings.deathScreenPos': { type: 'string', default: 'center' },
-            'settings.removeShopPopup': { type: 'boolean', default: true },
-            'settings.quickAccess': {
-                type: 'strings',
-                default: [
-                    'host:showNames',
-                    'host:showSkins',
-                    'host:showMass',
-                    'setting:chat.enabled',
-                    'host:showMinimap',
-                    'host:showLeaderboard',
-                    'host:showBorder',
-                    'host:showGrid',
-                    'host:moreZoom',
-                    'host:jellyPhysics',
-                    'host:showClanmates',
-                    'setting:settings.playTimer',
-                    'host:autoRespawn',
-                    'host:autoClaimCoins',
-                ],
-            },
-            'chat.enabled': { type: 'boolean', default: true },
-            'chat.bgColor': { type: 'string', default: '#00000040' },
-            'chat.textColor': { type: 'string', default: '#ffffff' },
-            'chat.compact': { type: 'boolean', default: false },
-            'chat.themeColor': { type: 'string', default: '#8a25e5' },
-            'chat.showTime': { type: 'boolean', default: true },
-            'chat.showNameColors': { type: 'boolean', default: true },
-            'chat.showClientChat': { type: 'boolean', default: false },
-            'chat.showChatButtons': { type: 'boolean', default: true },
-            'chat.blurTag': { type: 'boolean', default: false },
-            'chat.locationText': { type: 'string', default: '{pos}' },
-            'modAccount.authorized': { type: 'boolean', default: false },
-        },
-    };
-    class SettingsUsageSync {
-        constructor(app2) {
-            this.app = app2;
-            this.storage = app2.settingsStore.storage;
-            this.key = 'SigModClient-settings-usage-v1';
-            this.lockName = 'SigModClient-settings-usage-v1';
-            this.resources = app2.resources.child('settings-usage');
-            this.started = false;
-            this.enabled = false;
-            this.destroyed = false;
-            this.running = false;
-            this.again = false;
-            this.needsCheck = true;
-            this.retryDelay = 2e3;
-            this.timer = null;
-            this.controller = null;
-        }
-        start() {
-            if (this.destroyed) return;
-            if (!navigator.locks?.request || !crypto.subtle) {
-                this.app.logger.warnOnce('settings-usage-unavailable', 'Settings usage sync requires Web Locks and Web Crypto.');
-                return;
-            }
-            if (!this.started) {
-                this.started = true;
-                this.resources.add(
-                    this.app.settingsStore.onChange((path) => {
-                        if (path === 'analytics') {
-                            this.setEnabled(this.app.settings.analytics !== 'off');
-                            return;
-                        }
-                        if (!this.enabled) return;
-                        this.app.settingsStore.flush();
-                        this.schedule();
-                    })
-                );
-                this.resources.listen(window, 'storage', (event) => {
-                    if (event.key === STORAGE.settings) {
-                        let allowed = true;
-                        try {
-                            allowed = JSON.parse(event.newValue || 'null')?.analytics !== 'off';
-                        } catch {}
-                        this.setEnabled(allowed);
-                    }
-                    if (this.enabled && (event.key === STORAGE.settings || event.key === STORAGE.localization || event.key === null))
-                        this.schedule();
-                });
-                this.resources.listen(document, 'sigmod:languagechange', () => {
-                    if (this.enabled) this.schedule();
-                });
-                const reconcile = () => {
-                    if (!this.enabled) return;
-                    this.needsCheck = true;
-                    this.schedule();
-                };
-                this.resources.listen(window, 'online', reconcile);
-                this.resources.add(this.app.backend.on('open', reconcile));
-                this.resources.interval(reconcile, 5 * 60 * 1e3);
-                this.resources.listen(window, 'pagehide', () => {
-                    if (this.enabled) this.app.settingsStore.flush();
-                });
-            }
-            this.setEnabled(this.app.settings.analytics !== 'off');
-        }
-        setEnabled(enabled) {
-            if (this.destroyed || this.enabled === enabled) return;
-            this.enabled = enabled;
-            clearTimeout(this.timer);
-            this.timer = null;
-            if (!enabled) {
-                this.controller?.abort();
-                this.storage.removeItem(this.key);
-                this.again = false;
-                return;
-            }
-            this.needsCheck = true;
-            this.schedule();
-        }
-        schedule(delay = 2e3) {
-            if (!this.started || !this.enabled || this.destroyed) return;
-            clearTimeout(this.timer);
-            this.timer = setTimeout(() => {
-                this.timer = null;
-                void this.run();
-            }, delay);
-        }
-        project() {
-            const raw = this.storage.getItem(STORAGE.settings);
-            const source = raw ? JSON.parse(raw) : this.app.settingsStore.value;
-            const result = {};
-            for (const path of Object.keys(SETTINGS_USAGE_SCHEMA.fields).sort()) {
-                const rule = SETTINGS_USAGE_SCHEMA.fields[path];
-                let value = getPath(source, path);
-                if (path === 'localization.language') {
-                    let preference;
-                    try {
-                        preference = JSON.parse(this.storage.getItem(STORAGE.localization) || 'null');
-                    } catch {}
-                    const locale = preference?.language ?? preference;
-                    value = ['en', 'es', 'tr', 'fr', 'pt', 'ru', 'de'].includes(locale) ? locale : 'en';
-                }
-                if (value === void 0) value = getPath(DEFAULT_SETTINGS, path);
-                if (path === 'themes.current' && source.themes?.custom?.some((theme) => theme?.name === value)) {
-                    value = '__custom__';
-                }
-                if (rule.type === 'bindings') {
-                    value = value.slice(0, 64).map(({ button, action }) => ({ button, action }));
-                } else if (rule.type === 'strings') {
-                    value = value.slice(0, 128).map((item) => item.slice(0, 8192));
-                } else if (typeof value === 'string') {
-                    value = value.slice(0, 8192);
-                }
-                result[path] = value;
-            }
-            return this.canonical(result);
-        }
-        canonical(values) {
-            return Object.fromEntries(
-                Object.keys(values)
-                    .sort()
-                    .map((key) => [key, values[key]])
-            );
-        }
-        async checksum(values) {
-            const bytes = new TextEncoder().encode(JSON.stringify(this.canonical(values)));
-            const digest = await crypto.subtle.digest('SHA-256', bytes);
-            return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-        }
-        readState() {
-            const raw = this.storage.getItem(this.key);
-            if (raw) {
-                let state2;
-                try {
-                    state2 = JSON.parse(raw);
-                } catch {}
-                if (
-                    state2?.contractVersion === SETTINGS_USAGE_SCHEMA.version &&
-                    typeof state2.installationId === 'string' &&
-                    /^[0-9a-f-]{36}$/i.test(state2.installationId) &&
-                    typeof state2.writeKey === 'string' &&
-                    /^[0-9a-f]{64}$/.test(state2.writeKey) &&
-                    Number.isSafeInteger(state2.revision) &&
-                    state2.revision >= 0
-                ) {
-                    const allowed = (values, full = false) =>
-                        values &&
-                        !Array.isArray(values) &&
-                        typeof values === 'object' &&
-                        (!full || Object.keys(values).length === Object.keys(SETTINGS_USAGE_SCHEMA.fields).length) &&
-                        Object.keys(values).every((path) => own(SETTINGS_USAGE_SCHEMA.fields, path));
-                    if (state2.acknowledged && !allowed(state2.acknowledged, true)) state2.acknowledged = null;
-                    if (
-                        state2.pending &&
-                        (!allowed(state2.pending.values) ||
-                            !allowed(state2.pending.target, true) ||
-                            state2.pending.contractVersion !== SETTINGS_USAGE_SCHEMA.version ||
-                            state2.pending.settingsSchemaVersion !== BUILD.settingsVersion)
-                    ) {
-                        state2.pending = null;
-                        state2.acknowledged = null;
-                        this.needsCheck = true;
-                    }
-                    return state2;
-                }
-            }
-            const bytes = crypto.getRandomValues(new Uint8Array(32));
-            const state = {
-                contractVersion: SETTINGS_USAGE_SCHEMA.version,
-                installationId: crypto.randomUUID(),
-                writeKey: [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
-                revision: 0,
-                acknowledged: null,
-                clientVersion: null,
-                pending: null,
-            };
-            this.saveState(state);
-            return state;
-        }
-        saveState(state) {
-            this.storage.setItem(this.key, JSON.stringify(state));
-        }
-        async request(state, operation) {
-            this.controller = new AbortController();
-            const timeout = setTimeout(() => this.controller?.abort(), 15e3);
-            try {
-                const body = { installationId: state.installationId, kind: operation.kind };
-                if (operation.kind !== 'check') {
-                    for (const key of [
-                        'baseRevision',
-                        'operationId',
-                        'clientVersion',
-                        'settingsSchemaVersion',
-                        'contractVersion',
-                        'checksum',
-                        'values',
-                    ]) {
-                        body[key] = operation[key];
-                    }
-                }
-                const response = await fetch(`${ENDPOINTS.app}/settings-usage/sync`, {
-                    method: 'POST',
-                    credentials: 'omit',
-                    referrerPolicy: 'no-referrer',
-                    headers: { 'Content-Type': 'application/json', 'X-Settings-Write-Key': state.writeKey },
-                    body: JSON.stringify(body),
-                    signal: this.controller.signal,
-                });
-                const payload = await response.json();
-                if (response.status === 409) {
-                    state.pending = null;
-                    state.acknowledged = null;
-                    this.needsCheck = true;
-                    this.saveState(state);
-                    throw new Error('Settings revision conflict');
-                }
-                if (!response.ok || payload.success !== true || !Number.isSafeInteger(payload.revision) || payload.revision < 0) {
-                    throw new Error('Settings sync unavailable');
-                }
-                return payload;
-            } finally {
-                clearTimeout(timeout);
-                this.controller = null;
-            }
-        }
-        async acknowledge(state) {
-            const pending = state.pending;
-            const response = await this.request(state, pending);
-            if (response.revision !== pending.baseRevision + 1 || response.checksum !== pending.checksum) {
-                throw new Error('Settings acknowledgement mismatch');
-            }
-            state.revision = response.revision;
-            state.acknowledged = pending.target;
-            state.clientVersion = pending.clientVersion;
-            state.pending = null;
-            this.saveState(state);
-        }
-        async synchronize() {
-            if (this.destroyed || !this.enabled) return;
-            let storedSettings;
-            try {
-                storedSettings = JSON.parse(this.storage.getItem(STORAGE.settings) || 'null');
-            } catch {
-                storedSettings = null;
-            }
-            if (storedSettings?.analytics === 'off') {
-                this.setEnabled(false);
-                return;
-            }
-            const state = this.readState();
-            if (state.pending) await this.acknowledge(state);
-            if (this.needsCheck) {
-                const response = await this.request(state, { kind: 'check' });
-                const knownChecksum = state.acknowledged ? await this.checksum(state.acknowledged) : null;
-                if (response.checksum !== knownChecksum || response.revision !== state.revision) state.acknowledged = null;
-                state.revision = response.revision;
-                this.needsCheck = false;
-                this.saveState(state);
-            }
-            const target = this.project();
-            const snapshot = !state.acknowledged || state.clientVersion !== BUILD.release;
-            const values = snapshot
-                ? target
-                : Object.fromEntries(
-                      Object.entries(target).filter(([path, value]) => JSON.stringify(value) !== JSON.stringify(state.acknowledged[path]))
-                  );
-            if (!snapshot && Object.keys(values).length === 0) return;
-            state.pending = {
-                kind: snapshot ? 'snapshot' : 'patch',
-                baseRevision: state.revision,
-                operationId: crypto.randomUUID(),
-                clientVersion: BUILD.release,
-                settingsSchemaVersion: BUILD.settingsVersion,
-                contractVersion: SETTINGS_USAGE_SCHEMA.version,
-                checksum: await this.checksum(target),
-                values,
-                target,
-            };
-            this.saveState(state);
-            await this.acknowledge(state);
-            if (JSON.stringify(this.project()) !== JSON.stringify(target)) this.again = true;
-        }
-        async run() {
-            if (this.destroyed || !this.enabled || navigator.onLine === false) return;
-            if (this.running) {
-                this.again = true;
-                return;
-            }
-            this.running = true;
-            try {
-                await navigator.locks.request(this.lockName, () => this.synchronize());
-                this.retryDelay = 2e3;
-            } catch {
-                if (!this.destroyed && this.enabled) {
-                    this.app.logger.warnOnce('settings-usage-retry', 'Settings usage sync is pending; it will retry automatically.');
-                    this.schedule(this.retryDelay);
-                    this.retryDelay = Math.min(this.retryDelay * 2, 5 * 60 * 1e3);
-                }
-            } finally {
-                this.running = false;
-                if (this.again) {
-                    this.again = false;
-                    this.schedule();
-                }
-            }
-        }
-        destroy() {
-            this.destroyed = true;
-            clearTimeout(this.timer);
-            this.controller?.abort();
-            this.resources.dispose();
         }
     }
     function safePromotionColor(value, fallback) {
@@ -5616,7 +4741,11 @@
             );
             this.resources.add(
                 this.app.backend.on('error', (content) => {
-                    this.alert(String(content?.message ?? content ?? 'Unknown error'), 'danger');
+                    const text =
+                        typeof content === 'string'
+                            ? content
+                            : content?.message || (content instanceof Event ? 'Unable to connect to SigMod backend.' : 'Unknown error');
+                    this.alert(text, 'danger');
                 })
             );
             this.resources.add(this.app.backend.on('update-available', (url) => this.showUpdate(url)));
@@ -6107,6 +5236,217 @@
             });
         }
         template() {
+            const navChildren = (items) =>
+                items
+                    .map(
+                        ([tab, label]) =>
+                            `<button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="${tab}" data-nav-managed>${label}</button>`
+                    )
+                    .join('');
+            const navGroup = (category, iconName, label, items, wrapperClass = 'mod_nav_group', childrenClass = 'mod_nav_children') => `
+                                <div class="${wrapperClass}" data-nav-group="${category}">
+                                    <button type="button" class="mod_nav_btn mod_nav_category" data-nav-category="${category}" data-nav-managed aria-expanded="false">
+                                        ${icon(iconName, 14)}
+                                        <span class="mod_nav_label">${label}</span>
+                                        <span class="mod_nav_chevron" aria-hidden="true">\u203A</span>
+                                    </button>
+                                    <div class="${childrenClass}">${navChildren(items)}</div>
+                                </div>`;
+            const statsKpis = [
+                ['Time played', 'statistics-time-played', '0m'],
+                ['Highest mass', 'statistics-highest-mass', '0'],
+                ['Deaths', 'statistics-total-deaths', '0'],
+                ['Total mass', 'statistics-total-mass', '0'],
+            ];
+            const perfStats = [
+                ['Kills', 'statistics-kills', '0'],
+                ['Avg. kills', 'statistics-avg-kills', '0'],
+                ['Pellets', 'statistics-pellets', '0'],
+                ['Splits', 'statistics-splits', '0'],
+                ['Best place', 'statistics-best-position', '\u2014'],
+                ['Avg. ping', 'statistics-average-ping', '\u2014'],
+            ];
+            const macroSections = [
+                [
+                    'Actions',
+                    [
+                        ['label', 'Rapid Feed', 'modinput1', 'rapidFeed', 'Rapid Feed', 'macros.keys.rapidFeed'],
+                        [
+                            'label',
+                            'Respawn',
+                            'modinput15',
+                            'respawn',
+                            'Respawn',
+                            'macros.keys.respawn',
+                            'Press the assigned key to respawn your cell when your score is below 5.5k. Requires a Google login.',
+                            'down',
+                        ],
+                        [
+                            'label',
+                            'Ping',
+                            'modinput18',
+                            'ping',
+                            'Ping',
+                            'macros.keys.ping',
+                            'Sends a quick ping or opens the ping wheel to alert tag teammates of your location. You must be in a tag to use this keybind.',
+                        ],
+                    ],
+                ],
+                [
+                    'Splits',
+                    [
+                        ['label', 'Double Split', 'modinput2', 'splits.double', 'Double split', 'macros.keys.splits.double'],
+                        ['label', 'Triple Split', 'modinput3', 'splits.triple', 'Triple split', 'macros.keys.splits.triple'],
+                        ['label', 'Quad Split', 'modinput4', 'splits.quad', 'Quad split', 'macros.keys.splits.quad'],
+                        [
+                            'div',
+                            'Double Trick',
+                            'modinput13',
+                            'splits.doubleTrick',
+                            'Double Trick',
+                            'macros.keys.splits.doubleTrick',
+                            'Performs two quick splits with a timed delay, perfect for double splitting into a teammate or target.',
+                        ],
+                        [
+                            'div',
+                            'Self Trick',
+                            'modinput14',
+                            'splits.selfTrick',
+                            'Self Trick',
+                            'macros.keys.splits.selfTrick',
+                            'Performs four rapid splits with a timed delay, quickly splitting all pieces for a self trick split.',
+                        ],
+                    ],
+                ],
+                [
+                    'Movement',
+                    [
+                        ['label', 'Horizontal Line', 'modinput5', 'line.horizontal', 'Horizontal line', 'macros.keys.line.horizontal'],
+                        ['label', 'Vertical Line', 'modinput7', 'line.vertical', 'Vertical line', 'macros.keys.line.vertical'],
+                        [
+                            'label',
+                            'Fixed Line',
+                            'modinput16',
+                            'line.fixed',
+                            'Fixed line',
+                            'macros.keys.line.fixed',
+                            'Freezes your aim position in place so your cell maintains a straight trajectory without following the mouse.',
+                        ],
+                    ],
+                ],
+                [
+                    'Toggle keybinds',
+                    [
+                        ['div', 'Toggle Menu', 'modinput6', 'toggle.menu', 'Toggle Menu', 'macros.keys.toggle.menu'],
+                        ['div', 'Toggle Names', 'modinput10', 'toggle.names', 'Toggle Names', 'macros.keys.toggle.names'],
+                        ['div', 'Toggle Skins', 'modinput11', 'toggle.skins', 'Toggle Skins', 'macros.keys.toggle.skins'],
+                        [
+                            'div',
+                            'Toggle Autorespawn',
+                            'modinput12',
+                            'toggle.autoRespawn',
+                            'Toggle Autorespawn',
+                            'macros.keys.toggle.autoRespawn',
+                        ],
+                        ['div', 'Toggle Party Panel', 'modinput19', 'toggle.party', 'Toggle Party Panel', 'macros.keys.toggle.party'],
+                        ['div', 'Toggle HUD', 'modinput20', 'toggle.hud', 'Toggle HUD', 'macros.keys.toggle.hud'],
+                    ],
+                ],
+            ];
+            const gameColors = [
+                ['Map', 'mapColor'],
+                ['Border', 'borderColor'],
+                ['Food', 'foodColor', 'Does not work with jelly physics'],
+                ['Cells', 'cellColor', 'Does not work with jelly physics'],
+            ];
+            const gameImages = [
+                ['Map Image', 'mapImageSelect', 'Select map image'],
+                ['Virus Image', 'virusImageSelect', 'Select virus image'],
+            ];
+            const gameSkins = [
+                ['Skins', 'mod-showSkins'],
+                ['Only show bot skins (SigFixes)', 'botSkinsOnly', 'game.botSkinsOnly', 'Matches the listed bot names exactly.'],
+                [
+                    'Also show my own skin',
+                    'showOwnSkinWithBots',
+                    'game.showOwnSkinWithBots',
+                    'Keeps your own cell skins visible when bot-only skins are enabled.',
+                ],
+            ];
+            const nameToggles = [
+                ['Names', 'mod-showNames', '', { textClass: 'text' }],
+                [
+                    'Hide my name for me',
+                    'hideOwnName',
+                    'game.hideOwnName',
+                    { textClass: 'text', title: 'Your real name is still visible to other players.' },
+                ],
+                [
+                    'Shorten names',
+                    'shortenNames',
+                    'game.shortenNames',
+                    { title: 'Long nicknames will be shorten on the leaderboard & ingame' },
+                ],
+                ['Text outlines & shadows', 'removeOutlines', 'game.removeOutlines'],
+            ];
+            const nameColorItem = (label, id, path) =>
+                `<div class="name-color-item"><span>${label}</span><input type="color" value="#ffffff" id="${id}" class="colorInput" data-setting="${path}"><code class="name-color-value" data-name-color-value="${path}">#FFFFFF</code></div>`;
+            const radiusSliders = [
+                ['Input border radius', 'reset_input_radius', 'theme-inputBorderRadius', 0, 20, 2, 'themes.inputBorderRadius'],
+                ['Menu border radius', 'reset_menu_radius', 'theme-menuBorderRadius', 0, 50, 2, 'themes.menuBorderRadius'],
+            ];
+            const menuToggles = [
+                ['Input border', 'theme-inputBorder', 'themes.inputBorder', { checkedValue: '1px', uncheckedValue: '0px' }],
+                ['Hide Discord Button', 'hideDiscordBtns', 'themes.hideDiscordBtns'],
+                ['Hide Language Buttons', 'hideLangs', 'themes.hideLangs'],
+                ['Hide Ads & Trackers', 'hideAds', 'themes.hideAds', { title: 'Blocks Google Ads, DoubleClick, Tag Manager & Analytics' }],
+                ['Show promotions', 'showPromotions', 'themes.showPromotions'],
+            ];
+            const chatToggles = [
+                ['Show timestamps', 'showChatTime'],
+                ['Use name colors', 'showNameColors'],
+                ['Show Main / Party tabs', 'showPartyMain'],
+                ['Blur party tag', 'blurTag'],
+                ['Compact chat', 'compactChat'],
+            ];
+            const chatColors = [
+                ['Text', 'chatTextColor', 'chatTextColorInput'],
+                ['Background', 'chatBackground', 'chatBackgroundInput'],
+                ['Accent', 'chatThemeChanger', 'chatThemeColorInput'],
+            ];
+            const partyMainToggles = [
+                ['Show party panel', 'showPartyPanel', 'settings.showPartyPanel'],
+                ['Blur party tag', 'party-blurTag', 'chat.blurTag'],
+                ['Compact layout', 'partyCompact', 'settings.partyCompact'],
+                ['Highlight myself', 'partyHighlightSelf', 'settings.partyHighlightSelf'],
+            ];
+            const partyMainSliders = [
+                ['Panel scale', 'partyScale', 'settings.partyScale', 0.5, 2, 0.05, 'partyScaleText', '1.00x'],
+                ['Max width', 'partyMaxWidth', 'settings.partyMaxWidth', 120, 600, 10, 'partyMaxWidthText', '240px'],
+                ['Ping duration', 'pingDuration', 'settings.pingDuration', 500, 15e3, 500, 'pingDurationText', '2.0s'],
+                ['Max visible members', 'partyMaxMembers', 'settings.partyMaxMembers', 3, 30, 1, 'partyMaxMembersText', '10'],
+            ];
+            const partyDisplayToggles = [
+                ['Skin avatars &amp; colors', 'partyShowSkins', 'settings.partyShowSkins'],
+                ['Member scores', 'partyShowScores', 'settings.partyShowScores'],
+                ['Tag index badges', 'partyShowIndexes', 'settings.partyShowIndexes'],
+                ['Panel header', 'partyShowHeader', 'settings.partyShowHeader'],
+                ['Member ping status', 'partyShowPing', 'settings.partyShowPing'],
+            ];
+            const partyStyleSliders = [
+                ['Corner radius', 'partyBorderRadius', 'settings.partyBorderRadius', 0, 20, 1, 'partyBorderRadiusText', '6px'],
+                ['Backdrop blur', 'partyBlur', 'settings.partyBlur', 0, 20, 1, 'partyBlurText', '0px'],
+            ];
+            const partyColors = [
+                ['Background', 'partyBgColor'],
+                ['Text', 'partyTextColor'],
+                ['Border', 'partyBorderColor'],
+            ];
+            const scopeButtons = `
+                                                    <button class="settings-scope-option active" data-scope="game" type="button">Game</button>
+                                                    <button class="settings-scope-option active" data-scope="sigmod" type="button">SigMod</button>
+                                                    <button class="settings-scope-option" data-scope="sigfix" type="button" hidden>SigFixes</button>`;
+            const credits = ['Jb', 'Black', '8y8x', 'Dreamz', 'Ultra', 'Xaris', 'Benzofury'];
             return `
                 <div class="mod_menu_wrapper">
                     <div class="mod_menu_header" data-sigmod-localize>
@@ -6121,57 +5461,38 @@
                                     <span class="mod_nav_label">Home</span>
                                 </button>
                             </div>
-
                             <div class="mod_nav_features-scroll" aria-label="Features">
-                                <div class="mod_nav_group" data-nav-group="controls">
-                                    <button type="button" class="mod_nav_btn mod_nav_category" data-nav-category="controls" data-nav-managed aria-expanded="false">
-                                        ${icon('keyboard', 14)}
-                                        <span class="mod_nav_label">Controls</span>
-                                        <span class="mod_nav_chevron" aria-hidden="true">\u203A</span>
-                                    </button>
-                                    <div class="mod_nav_children">
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_macros" data-nav-managed>Keyboard</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_controls_mouse" data-nav-managed>Mouse</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_controls_advanced" data-nav-managed>Advanced</button>
-                                    </div>
-                                </div>
-
-                                <div class="mod_nav_group" data-nav-group="appearance">
-                                    <button type="button" class="mod_nav_btn mod_nav_category" data-nav-category="appearance" data-nav-managed aria-expanded="false">
-                                        ${icon('palette', 14)}
-                                        <span class="mod_nav_label">Appearance</span>
-                                        <span class="mod_nav_chevron" aria-hidden="true">\u203A</span>
-                                    </button>
-                                    <div class="mod_nav_children">
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_game" data-nav-managed>Game</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_name" data-nav-managed>Names</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_themes" data-nav-managed>Themes</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_settings_interface" data-nav-managed>Interface</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_chat_settings" data-nav-managed>Chat</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_party" data-nav-managed>Party</button>
-                                    </div>
-                                </div>
-
+                                ${navGroup('controls', 'keyboard', 'Controls', [
+                                    ['mod_macros', 'Keyboard'],
+                                    ['mod_controls_mouse', 'Mouse'],
+                                    ['mod_controls_advanced', 'Advanced'],
+                                ])}
+                                ${navGroup('appearance', 'palette', 'Appearance', [
+                                    ['mod_game', 'Game'],
+                                    ['mod_name', 'Names'],
+                                    ['mod_themes', 'Themes'],
+                                    ['mod_settings_interface', 'Interface'],
+                                    ['mod_chat_settings', 'Chat'],
+                                    ['mod_party', 'Party'],
+                                ])}
                                 <button type="button" class="mod_nav_btn" data-mod-tab="mod_friends" data-nav-managed>
                                     ${icon('users', 14)}
                                     <span class="mod_nav_label">Friends</span>
                                 </button>
                             </div>
-
                             <div class="mod_nav_other_extensions mod_nav_external" data-nav-other-extensions-slot data-nav-external-slot aria-label="Other extensions"></div>
-
-                            <div class="mod_nav_misc-section" data-nav-group="misc">
-                                <button type="button" class="mod_nav_btn mod_nav_category" data-nav-category="misc" data-nav-managed aria-expanded="false">
-                                    ${icon('more', 14)}
-                                    <span class="mod_nav_label">Misc</span>
-                                    <span class="mod_nav_chevron" aria-hidden="true">\u203A</span>
-                                </button>
-                                <div class="mod_nav_misc-children">
-                                    <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_settings_data" data-nav-managed>Data</button>
-                                    <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_statistics" data-nav-managed>Statistics</button>
-                                    <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_info" data-nav-managed>Info</button>
-                                </div>
-                            </div>
+                            ${navGroup(
+                                'misc',
+                                'more',
+                                'Misc',
+                                [
+                                    ['mod_settings_data', 'Data'],
+                                    ['mod_statistics', 'Statistics'],
+                                    ['mod_info', 'Info'],
+                                ],
+                                'mod_nav_misc-section',
+                                'mod_nav_misc-children'
+                            )}
                         </nav>
                         <main class="mod_menu_content">
                             <section class="mod_tab" id="mod_home" data-mod-panel>
@@ -6187,13 +5508,11 @@
                                         <div id="sigmod-home-search-results" class="home-search-results" role="listbox" hidden></div>
                                     </div>
                                 </div>
-
                                 <div class="home-dashboard">
                                     <div class="home-card-wrapper home-quick-wrapper">
                                         <div class="home-section-heading">Quick access</div>
                                         <div class="home-card home-card-quick quickAccess" id="mod_qaccess"></div>
                                     </div>
-
                                     <div class="home-right-stack">
                                         <div class="home-card-wrapper home-stats-wrapper">
                                             <div class="home-section-heading">Statistics</div>
@@ -6211,14 +5530,12 @@
                                                 </div>
                                             </button>
                                         </div>
-
                                         <div class="home-card-wrapper">
                                             <div class="home-section-heading">Recently accessed</div>
                                             <div class="home-card">
                                                 <div id="mod-recent-access" class="home-recent-list"></div>
                                             </div>
                                         </div>
-
                                         <div class="home-card-wrapper">
                                             <div class="home-section-heading">Announcements</div>
                                             <div class="home-card">
@@ -6233,37 +5550,11 @@
 
                             <section class="mod_tab scroll" id="mod_statistics" data-mod-panel>
                                 <div class="statistics-page">
-                                    <div class="statistics-header">
-                                        <div>
-                                            <div class="statistics-title">Statistics</div>
-                                        </div>
-                                    </div>
-
-                                    <div class="statistics-kpis">
-                                        <div class="statistics-kpi">
-                                            <span>Time played</span>
-                                            <strong id="statistics-time-played">0m</strong>
-                                        </div>
-                                        <div class="statistics-kpi">
-                                            <span>Highest mass</span>
-                                            <strong id="statistics-highest-mass">0</strong>
-                                        </div>
-                                        <div class="statistics-kpi">
-                                            <span>Deaths</span>
-                                            <strong id="statistics-total-deaths">0</strong>
-                                        </div>
-                                        <div class="statistics-kpi">
-                                            <span>Total mass</span>
-                                            <strong id="statistics-total-mass">0</strong>
-                                        </div>
-                                    </div>
-
+                                    <div class="statistics-header"><div><div class="statistics-title">Statistics</div></div></div>
+                                    <div class="statistics-kpis">${statsKpis.map(([label, id, val]) => `<div class="statistics-kpi"><span>${label}</span><strong id="${id}">${val}</strong></div>`).join('')}</div>
                                     <section class="statistics-panel statistics-panel-wide">
                                         <div class="statistics-panel-head">
-                                            <div>
-                                                <strong>Play time</strong>
-                                                <span>Recent matches</span>
-                                            </div>
+                                            <div><strong>Play time</strong><span>Recent matches</span></div>
                                             <span id="statistics-average-time">${this.message('{time} avg.', { time: '0m' })}</span>
                                         </div>
                                         <div class="statistics-chart-wrap">
@@ -6271,45 +5562,18 @@
                                             <div class="statistics-chart-empty" id="statistics-time-empty" hidden>Detailed history starts after your next completed match.</div>
                                         </div>
                                     </section>
-
                                     <div class="statistics-two-col">
                                         <section class="statistics-panel">
-                                            <div class="statistics-panel-head">
-                                                <div>
-                                                    <strong>Mass</strong>
-                                                    <span>Peak mass per match</span>
-                                                </div>
-                                            </div>
-                                            <div class="statistics-chart-wrap statistics-chart-small">
-                                                <canvas id="statistics-mass-chart" height="118"></canvas>
-                                            </div>
+                                            <div class="statistics-panel-head"><div><strong>Mass</strong><span>Peak mass per match</span></div></div>
+                                            <div class="statistics-chart-wrap statistics-chart-small"><canvas id="statistics-mass-chart" height="118"></canvas></div>
                                         </section>
-
                                         <section class="statistics-panel">
-                                            <div class="statistics-panel-head">
-                                                <div>
-                                                    <strong>Performance</strong>
-                                                    <span>From tracked matches</span>
-                                                </div>
-                                            </div>
-                                            <div class="statistics-detail-grid">
-                                                <div><span>Kills</span><strong id="statistics-kills">0</strong></div>
-                                                <div><span>Avg. kills</span><strong id="statistics-avg-kills">0</strong></div>
-                                                <div><span>Pellets</span><strong id="statistics-pellets">0</strong></div>
-                                                <div><span>Splits</span><strong id="statistics-splits">0</strong></div>
-                                                <div><span>Best place</span><strong id="statistics-best-position">\u2014</strong></div>
-                                                <div><span>Avg. ping</span><strong id="statistics-average-ping">\u2014</strong></div>
-                                            </div>
+                                            <div class="statistics-panel-head"><div><strong>Performance</strong><span>From tracked matches</span></div></div>
+                                            <div class="statistics-detail-grid">${perfStats.map(([label, id, val]) => `<div><span>${label}</span><strong id="${id}">${val}</strong></div>`).join('')}</div>
                                         </section>
                                     </div>
-
                                     <section class="statistics-panel">
-                                        <div class="statistics-panel-head">
-                                            <div>
-                                                <strong>Recent matches</strong>
-                                                <span>Your latest completed games</span>
-                                            </div>
-                                        </div>
+                                        <div class="statistics-panel-head"><div><strong>Recent matches</strong><span>Your latest completed games</span></div></div>
                                         <div class="statistics-matches" id="statistics-recent-matches"></div>
                                     </section>
                                 </div>
@@ -6322,43 +5586,7 @@
                                         <button type="button" class="modButton keybinds-reset-btn" id="sigmod-reset-keybinds" title="Restore all default keybindings">Reset Defaults</button>
                                     </div>
                                     <div id="sigmod-keybind-conflict-banner" class="keybind-conflict-banner" style="display: none;"></div>
-                                    <section class="settings-section">
-                                        <div class="settings-section-title">Actions</div>
-                                        <div class="settings-grid settings-grid-two">
-                                            <label class="macroRow settings-item"><span class="text">Rapid Feed</span><input id="modinput1" class="keybinding" name="rapidFeed" data-label="Rapid Feed" data-setting="macros.keys.rapidFeed" maxlength="1" placeholder="..."></label>
-                                            <label class="macroRow settings-item"><span class="flex align-center g-5"><span class="text">Respawn</span>${this.infoBtn('Press the assigned key to respawn your cell when your score is below 5.5k. Requires a Google login.', 'down')}</span><input id="modinput15" class="keybinding" name="respawn" data-label="Respawn" data-setting="macros.keys.respawn" maxlength="1" placeholder="..."></label>
-                                            <label class="macroRow settings-item"><span class="flex align-center g-5"><span class="text">Ping</span>${this.infoBtn('Sends a quick ping or opens the ping wheel to alert tag teammates of your location. You must be in a tag to use this keybind.')}</span><input id="modinput18" class="keybinding" name="ping" data-label="Ping" data-setting="macros.keys.ping" maxlength="1" placeholder="..."></label>
-                                        </div>
-                                    </section>
-                                    <section class="settings-section">
-                                        <div class="settings-section-title">Splits</div>
-                                        <div class="settings-grid settings-grid-two">
-                                            <label class="macroRow settings-item"><span class="text">Double Split</span><input id="modinput2" class="keybinding" name="splits.double" data-label="Double split" data-setting="macros.keys.splits.double" maxlength="1" placeholder="..."></label>
-                                            <label class="macroRow settings-item"><span class="text">Triple Split</span><input id="modinput3" class="keybinding" name="splits.triple" data-label="Triple split" data-setting="macros.keys.splits.triple" maxlength="1" placeholder="..."></label>
-                                            <label class="macroRow settings-item"><span class="text">Quad Split</span><input id="modinput4" class="keybinding" name="splits.quad" data-label="Quad split" data-setting="macros.keys.splits.quad" maxlength="1" placeholder="..."></label>
-                                            <div class="stats-line justify-sb settings-item"><span class="flex align-center g-5"><span>Double Trick</span>${this.infoBtn('Performs two quick splits with a timed delay, perfect for double splitting into a teammate or target.')}</span><input id="modinput13" class="keybinding" name="splits.doubleTrick" data-label="Double Trick" data-setting="macros.keys.splits.doubleTrick" maxlength="1" placeholder="..."></div>
-                                            <div class="stats-line justify-sb settings-item"><span class="flex align-center g-5"><span>Self Trick</span>${this.infoBtn('Performs four rapid splits with a timed delay, quickly splitting all pieces for a self trick split.')}</span><input id="modinput14" class="keybinding" name="splits.selfTrick" data-label="Self Trick" data-setting="macros.keys.splits.selfTrick" maxlength="1" placeholder="..."></div>
-                                        </div>
-                                    </section>
-                                    <section class="settings-section">
-                                        <div class="settings-section-title">Movement</div>
-                                        <div class="settings-grid settings-grid-two">
-                                            <label class="macroRow settings-item"><span class="text">Horizontal Line</span><input id="modinput5" class="keybinding" name="line.horizontal" data-label="Horizontal line" data-setting="macros.keys.line.horizontal" maxlength="1" placeholder="..."></label>
-                                            <label class="macroRow settings-item"><span class="text">Vertical Line</span><input id="modinput7" class="keybinding" name="line.vertical" data-label="Vertical line" data-setting="macros.keys.line.vertical" maxlength="1" placeholder="..."></label>
-                                            <label class="macroRow settings-item"><span class="flex align-center g-5"><span class="text">Fixed Line</span>${this.infoBtn('Freezes your aim position in place so your cell maintains a straight trajectory without following the mouse.')}</span><input id="modinput16" class="keybinding" name="line.fixed" data-label="Fixed line" data-setting="macros.keys.line.fixed" maxlength="1" placeholder="..."></label>
-                                        </div>
-                                    </section>
-                                    <section class="settings-section">
-                                        <div class="settings-section-title">Toggle keybinds</div>
-                                        <div class="settings-grid settings-grid-two">
-                                            <div class="stats-line justify-sb settings-item"><span>Toggle Menu</span><input id="modinput6" class="keybinding" name="toggle.menu" data-label="Toggle Menu" data-setting="macros.keys.toggle.menu" maxlength="1" placeholder="..."></div>
-                                            <div class="stats-line justify-sb settings-item"><span>Toggle Names</span><input id="modinput10" class="keybinding" name="toggle.names" data-label="Toggle Names" data-setting="macros.keys.toggle.names" maxlength="1" placeholder="..."></div>
-                                            <div class="stats-line justify-sb settings-item"><span>Toggle Skins</span><input id="modinput11" class="keybinding" name="toggle.skins" data-label="Toggle Skins" data-setting="macros.keys.toggle.skins" maxlength="1" placeholder="..."></div>
-                                            <div class="stats-line justify-sb settings-item"><span>Toggle Autorespawn</span><input id="modinput12" class="keybinding" name="toggle.autoRespawn" data-label="Toggle Autorespawn" data-setting="macros.keys.toggle.autoRespawn" maxlength="1" placeholder="..."></div>
-                                            <div class="stats-line justify-sb settings-item"><span>Toggle Party Panel</span><input id="modinput19" class="keybinding" name="toggle.party" data-label="Toggle Party Panel" data-setting="macros.keys.toggle.party" maxlength="1" placeholder="..."></div>
-                                            <div class="stats-line justify-sb settings-item"><span>Toggle HUD</span><input id="modinput20" class="keybinding" name="toggle.hud" data-label="Toggle HUD" data-setting="macros.keys.toggle.hud" maxlength="1" placeholder="..."></div>
-                                        </div>
-                                    </section>
+                                    ${macroSections.map(([title, rows]) => `<section class="settings-section"><div class="settings-section-title">${title}</div><div class="settings-grid settings-grid-two">${rows.map(([tag, label, id, name, dataLabel, path, info, infoPos]) => this.macroKeyRow(tag, label, id, name, dataLabel, path, info, infoPos)).join('')}</div></section>`).join('')}
                                 </div>
                             </section>
 
@@ -6421,27 +5649,17 @@
                                 <div class="settings-page">
                                     <section class="settings-section">
                                         <div class="settings-section-title">Colors</div>
-                                        <div class="settings-grid settings-grid-two">
-                                            <div class="justify-sb w-100 settings-item"><span class="text">Map</span><div id="mapColor"></div></div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text">Border</span><div id="borderColor"></div></div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text" title="Does not work with jelly physics">Food</span><div id="foodColor"></div></div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text" title="Does not work with jelly physics">Cells</span><div id="cellColor"></div></div>
-                                        </div>
+                                        <div class="settings-grid settings-grid-two">${gameColors.map(([label, id, title]) => `<div class="justify-sb w-100 settings-item"><span class="text"${title ? ` title="${title}"` : ''}>${label}</span><div id="${id}"></div></div>`).join('')}</div>
                                     </section>
                                     <section class="settings-section">
                                         <div class="settings-section-title">Images</div>
-                                        <div class="settings-grid settings-grid-two">
-                                            <div class="justify-sb w-100 settings-item"><span class="text">Map Image</span><button type="button" class="btn select-btn" id="mapImageSelect" aria-label="Select map image"></button></div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text">Virus Image</span><button type="button" class="btn select-btn" id="virusImageSelect" aria-label="Select virus image"></button></div>
-                                        </div>
+                                        <div class="settings-grid settings-grid-two">${gameImages.map(([label, id, aria]) => `<div class="justify-sb w-100 settings-item"><span class="text">${label}</span><button type="button" class="btn select-btn" id="${id}" aria-label="${aria}"></button></div>`).join('')}</div>
                                     </section>
                                     <section class="settings-section">
                                         <div class="settings-section-title">Skins</div>
                                         <div class="settings-grid settings-grid-two">
                                             <div class="justify-sb w-100 settings-item"><span class="text">Replace Skins</span><button type="button" class="btn select-btn" id="skinReplaceSelect" aria-label="Select skin replacement"></button></div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text">Skins</span>${this.checkboxHtml('mod-showSkins')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text" title="Matches the listed bot names exactly.">Only show bot skins (SigFixes)</span>${this.checkboxHtml('botSkinsOnly', 'game.botSkinsOnly')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text" title="Keeps your own cell skins visible when bot-only skins are enabled.">Also show my own skin</span>${this.checkboxHtml('showOwnSkinWithBots', 'game.showOwnSkinWithBots')}</div>
+                                            ${gameSkins.map(([label, id, path, title]) => this.settingToggleRow(label, id, path, { textClass: 'text', title })).join('')}
                                         </div>
                                     </section>
                                 </div>
@@ -6453,10 +5671,7 @@
                                         <div class="settings-section-title">Display</div>
                                         <div class="settings-grid">
                                             <div class="justify-sb w-100 settings-item"><span class="text">Font</span><div id="font-select-container"></div></div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text">Names</span>${this.checkboxHtml('mod-showNames')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text" title="Your real name is still visible to other players.">Hide my name for me</span>${this.checkboxHtml('hideOwnName', 'game.hideOwnName')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span title="Long nicknames will be shorten on the leaderboard & ingame">Shorten names</span>${this.checkboxHtml('shortenNames', 'game.shortenNames')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span>Text outlines & shadows</span>${this.checkboxHtml('removeOutlines', 'game.removeOutlines')}</div>
+                                            ${nameToggles.map(([label, id, path, opts]) => this.settingToggleRow(label, id, path, opts)).join('')}
                                         </div>
                                     </section>
                                     <section class="settings-section">
@@ -6476,25 +5691,11 @@
                                         <div class="name-color-preview" id="nameColorPreview" aria-label="Name color preview">
                                             <span class="name-color-preview-text">Your name</span>
                                         </div>
-                                        <div class="name-color-mode-panel" id="name-color-panel-solid" role="tabpanel" data-name-color-panel="solid">
-                                            <div class="name-color-item">
-                                                <span>Name color</span>
-                                                <input type="color" value="#ffffff" id="nameColor" class="colorInput" data-setting="game.name.color">
-                                                <code class="name-color-value" data-name-color-value="game.name.color">#FFFFFF</code>
-                                            </div>
-                                        </div>
+                                        <div class="name-color-mode-panel" id="name-color-panel-solid" role="tabpanel" data-name-color-panel="solid">${nameColorItem('Name color', 'nameColor', 'game.name.color')}</div>
                                         <div class="name-color-mode-panel" id="name-color-panel-gradient" role="tabpanel" data-name-color-panel="gradient">
                                             <div class="settings-grid settings-grid-two">
-                                                <div class="name-color-item">
-                                                    <span>Gradient start</span>
-                                                    <input type="color" value="#ffffff" id="gradientNameColor1" class="colorInput" data-setting="game.name.gradient.left">
-                                                    <code class="name-color-value" data-name-color-value="game.name.gradient.left">#FFFFFF</code>
-                                                </div>
-                                                <div class="name-color-item">
-                                                    <span>Gradient end</span>
-                                                    <input type="color" value="#ffffff" id="gradientNameColor2" class="colorInput" data-setting="game.name.gradient.right">
-                                                    <code class="name-color-value" data-name-color-value="game.name.gradient.right">#FFFFFF</code>
-                                                </div>
+                                                ${nameColorItem('Gradient start', 'gradientNameColor1', 'game.name.gradient.left')}
+                                                ${nameColorItem('Gradient end', 'gradientNameColor2', 'game.name.gradient.right')}
                                             </div>
                                         </div>
                                     </section>
@@ -6531,13 +5732,8 @@
                                     <section class="settings-section">
                                         <div class="settings-section-title">Menu</div>
                                         <div class="settings-grid">
-                                            <div class="justify-sb w-100 settings-item"><span>Input border radius</span><div class="centerXY g-10" style="width: 40%"><button type="button" id="reset_input_radius" class="resetButton">${icon('reset', 18)}</button><input type="range" class="modSlider" id="theme-inputBorderRadius" min="0" max="20" step="2" data-setting="themes.inputBorderRadius" data-pixels></div></div>
-                                            <div class="justify-sb w-100 settings-item"><span>Menu border radius</span><div class="centerXY g-10" style="width: 40%"><button type="button" id="reset_menu_radius" class="resetButton">${icon('reset', 18)}</button><input type="range" class="modSlider" id="theme-menuBorderRadius" min="0" max="50" step="2" data-setting="themes.menuBorderRadius" data-pixels></div></div>
-                                            <div class="justify-sb w-100 settings-item"><span>Input border</span>${this.checkboxHtml('theme-inputBorder', 'themes.inputBorder', '1px', '0px')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span>Hide Discord Button</span>${this.checkboxHtml('hideDiscordBtns', 'themes.hideDiscordBtns')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span>Hide Language Buttons</span>${this.checkboxHtml('hideLangs', 'themes.hideLangs')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span title="Blocks Google Ads, DoubleClick, Tag Manager & Analytics">Hide Ads & Trackers</span>${this.checkboxHtml('hideAds', 'themes.hideAds')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span>Show promotions</span>${this.checkboxHtml('showPromotions', 'themes.showPromotions')}</div>
+                                            ${radiusSliders.map(([label, resetId, id, min, max, step, path]) => `<div class="justify-sb w-100 settings-item"><span>${label}</span><div class="centerXY g-10" style="width: 40%"><button type="button" id="${resetId}" class="resetButton">${icon('reset', 18)}</button><input type="range" class="modSlider" id="${id}" min="${min}" max="${max}" step="${step}" data-setting="${path}" data-pixels></div></div>`).join('')}
+                                            ${menuToggles.map(([label, id, path, opts]) => this.settingToggleRow(label, id, path, opts)).join('')}
                                         </div>
                                     </section>
                                     <section class="settings-section">
@@ -6546,9 +5742,9 @@
                                             <div class="justify-sb w-100 settings-item"><span class="text">Death screen Position</span><select id="deathScreenPos" class="form-control" data-setting="settings.deathScreenPos" style="width: 30%"><option value="center">Center</option><option value="left">Left</option><option value="right">Right</option><option value="top">Top</option><option value="bottom">Bottom</option></select></div>
                                             <div class="justify-sb w-100 settings-item">${this.checkRowInline('Play timer', 'playTimerToggle', 'settings.playTimer')}</div>
                                             <div class="justify-sb w-100 settings-item">${this.checkRowInline('Mouse tracker', 'mouseTrackerToggle', 'settings.mouseTracker')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span>Challenges on deathscreen</span>${this.checkboxHtml('showChallenges', 'settings.showChallenges')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span>Remove shop popup</span>${this.checkboxHtml('removeShopPopup', 'settings.removeShopPopup')}</div>
-                                            <div class="settings-item justify-sb" data-sigmod-localize=""><span class="text">Chat</span><div class="modCheckbox"><input id="sigmod-chat-enabled" type="checkbox" data-setting="chat.enabled"><label class="cbx" for="sigmod-chat-enabled"></label></div></div>
+                                            ${this.settingToggleRow('Challenges on deathscreen', 'showChallenges', 'settings.showChallenges')}
+                                            ${this.settingToggleRow('Remove shop popup', 'removeShopPopup', 'settings.removeShopPopup')}
+                                            <div class="settings-item justify-sb" data-sigmod-localize=""><span class="text">Chat</span>${this.checkboxHtml('sigmod-chat-enabled', 'chat.enabled')}</div>
                                         </div>
                                     </section>
                                 </div>
@@ -6560,16 +5756,11 @@
                                         <div class="settings-section-title">Keybindings</div>
                                         <div class="settings-grid">
                                             <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2">
-                                                    <span>Send location</span>
-                                                    <span class="modDescText">Send your current position to chat.</span>
-                                                </div>
+                                                <div class="f-column g-2"><span>Send location</span><span class="modDescText">Send your current position to chat.</span></div>
                                                 <input class="keybinding" id="chat-location-key" data-setting="macros.keys.location" data-label="Send location" type="text" placeholder="..." aria-label="Send location keybind" readonly="true" autocomplete="off">
                                             </div>
                                             <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2">
-                                                    <span>Show / Hide chat</span>
-                                                </div>
+                                                <div class="f-column g-2"><span>Show / Hide chat</span></div>
                                                 <input class="keybinding" id="chat-toggle-key" data-setting="macros.keys.toggle.chat" data-label="Toggle chat" type="text" placeholder="..." aria-label="Show or hide chat keybind" readonly="true" autocomplete="off">
                                             </div>
                                         </div>
@@ -6577,51 +5768,16 @@
                                     <section class="settings-section">
                                         <div class="settings-section-title">Messages & behavior</div>
                                         <div class="settings-grid">
+                                            ${chatToggles.map(([label, id]) => this.settingToggleRow(label, id, '', { rowClass: 'settings-item chat-menu-row', wrapClass: 'f-column g-2' })).join('')}
                                             <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2"><span>Show timestamps</span></div>
-                                                ${this.checkboxHtml('showChatTime')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2"><span>Use name colors</span></div>
-                                                ${this.checkboxHtml('showNameColors')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2"><span>Show Main / Party tabs</span></div>
-                                                ${this.checkboxHtml('showPartyMain')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2"><span>Blur party tag</span></div>
-                                                ${this.checkboxHtml('blurTag')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2"><span>Compact chat</span></div>
-                                                ${this.checkboxHtml('compactChat')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2">
-                                                    <span>Location message</span>
-                                                    <span class="modDescText">Use {pos} where the position should appear.</span>
-                                                </div>
+                                                <div class="f-column g-2"><span>Location message</span><span class="modDescText">Use {pos} where the position should appear.</span></div>
                                                 <input class="form-control" id="locationText" type="text" placeholder="{pos}" autocomplete="off">
                                             </div>
                                         </div>
                                     </section>
                                     <section class="settings-section">
                                         <div class="settings-section-title">Colors</div>
-                                        <div class="chat-menu-colors">
-                                            <div class="chat-menu-color">
-                                                <span>Text</span>
-                                                <div id="chatTextColor"><input class="colorInput" id="chatTextColorInput" type="color"></div>
-                                            </div>
-                                            <div class="chat-menu-color">
-                                                <span>Background</span>
-                                                <div id="chatBackground"><input class="colorInput" id="chatBackgroundInput" type="color"></div>
-                                            </div>
-                                            <div class="chat-menu-color">
-                                                <span>Accent</span>
-                                                <div id="chatThemeChanger"><input class="colorInput" id="chatThemeColorInput" type="color"></div>
-                                            </div>
-                                        </div>
+                                        <div class="chat-menu-colors">${chatColors.map(([label, id, inputId]) => `<div class="chat-menu-color"><span>${label}</span><div id="${id}"><input class="colorInput" id="${inputId}" type="color"></div></div>`).join('')}</div>
                                     </section>
                                 </div>
                             </section>
@@ -6645,50 +5801,8 @@
                                     <section class="settings-section">
                                         <div class="settings-section-title">Party panel</div>
                                         <div class="settings-grid">
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Show party panel</span>
-                                                ${this.checkboxHtml('showPartyPanel', 'settings.showPartyPanel')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Blur party tag</span>
-                                                ${this.checkboxHtml('party-blurTag', 'chat.blurTag')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Compact layout</span>
-                                                ${this.checkboxHtml('partyCompact', 'settings.partyCompact')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Highlight myself</span>
-                                                ${this.checkboxHtml('partyHighlightSelf', 'settings.partyHighlightSelf')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Panel scale</span>
-                                                <div class="centerXY g-10" style="min-width: 170px;">
-                                                    <span class="mod_badge" id="partyScaleText">1.00x</span>
-                                                    <input type="range" class="modSlider" id="partyScale" min="0.5" max="2" step="0.05" data-setting="settings.partyScale" data-number style="width: 120px;">
-                                                </div>
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Max width</span>
-                                                <div class="centerXY g-10" style="min-width: 170px;">
-                                                    <span class="mod_badge" id="partyMaxWidthText">240px</span>
-                                                    <input type="range" class="modSlider" id="partyMaxWidth" min="120" max="600" step="10" data-setting="settings.partyMaxWidth" data-number style="width: 120px;">
-                                                </div>
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Ping duration</span>
-                                                <div class="centerXY g-10" style="min-width: 170px;">
-                                                    <span class="mod_badge" id="pingDurationText">2.0s</span>
-                                                    <input type="range" class="modSlider" id="pingDuration" min="500" max="15000" step="500" data-setting="settings.pingDuration" data-number style="width: 120px;">
-                                                </div>
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Max visible members</span>
-                                                <div class="centerXY g-10" style="min-width: 170px;">
-                                                    <span class="mod_badge" id="partyMaxMembersText">10</span>
-                                                    <input type="range" class="modSlider" id="partyMaxMembers" min="3" max="30" step="1" data-setting="settings.partyMaxMembers" data-number style="width: 120px;">
-                                                </div>
-                                            </div>
+                                            ${partyMainToggles.map(([label, id, path]) => this.settingToggleRow(label, id, path, { rowClass: 'settings-item chat-menu-row', textClass: 'text' })).join('')}
+                                            ${partyMainSliders.map((args) => this.partySliderRow(...args)).join('')}
                                             <div class="settings-item chat-menu-row">
                                                 <span class="text">Sort members by</span>
                                                 <div class="centerXY" style="min-width: 170px;">
@@ -6703,61 +5817,12 @@
                                     </section>
                                     <section class="settings-section">
                                         <div class="settings-section-title">Display elements</div>
-                                        <div class="settings-grid">
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Skin avatars &amp; colors</span>
-                                                ${this.checkboxHtml('partyShowSkins', 'settings.partyShowSkins')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Member scores</span>
-                                                ${this.checkboxHtml('partyShowScores', 'settings.partyShowScores')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Tag index badges</span>
-                                                ${this.checkboxHtml('partyShowIndexes', 'settings.partyShowIndexes')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Panel header</span>
-                                                ${this.checkboxHtml('partyShowHeader', 'settings.partyShowHeader')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Member ping status</span>
-                                                ${this.checkboxHtml('partyShowPing', 'settings.partyShowPing')}
-                                            </div>
-                                        </div>
+                                        <div class="settings-grid">${partyDisplayToggles.map(([label, id, path]) => this.settingToggleRow(label, id, path, { rowClass: 'settings-item chat-menu-row', textClass: 'text' })).join('')}</div>
                                     </section>
                                     <section class="settings-section">
                                         <div class="settings-section-title">Appearance &amp; styling</div>
-                                        <div class="settings-grid">
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Corner radius</span>
-                                                <div class="centerXY g-10" style="min-width: 170px;">
-                                                    <span class="mod_badge" id="partyBorderRadiusText">6px</span>
-                                                    <input type="range" class="modSlider" id="partyBorderRadius" min="0" max="20" step="1" data-setting="settings.partyBorderRadius" data-number style="width: 120px;">
-                                                </div>
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Backdrop blur</span>
-                                                <div class="centerXY g-10" style="min-width: 170px;">
-                                                    <span class="mod_badge" id="partyBlurText">0px</span>
-                                                    <input type="range" class="modSlider" id="partyBlur" min="0" max="20" step="1" data-setting="settings.partyBlur" data-number style="width: 120px;">
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div class="chat-menu-colors" style="margin-top: 10px;">
-                                            <div class="chat-menu-color">
-                                                <span>Background</span>
-                                                <div id="partyBgColor"></div>
-                                            </div>
-                                            <div class="chat-menu-color">
-                                                <span>Text</span>
-                                                <div id="partyTextColor"></div>
-                                            </div>
-                                            <div class="chat-menu-color">
-                                                <span>Border</span>
-                                                <div id="partyBorderColor"></div>
-                                            </div>
-                                        </div>
+                                        <div class="settings-grid">${partyStyleSliders.map((args) => this.partySliderRow(...args)).join('')}</div>
+                                        <div class="chat-menu-colors" style="margin-top: 10px;">${partyColors.map(([label, id]) => `<div class="chat-menu-color"><span>${label}</span><div id="${id}"></div></div>`).join('')}</div>
                                     </section>
                                 </div>
                             </section>
@@ -6769,41 +5834,18 @@
                                             <div class="settings-actions-heading"><span class="settings-actions-title">Settings</span></div>
                                             <div class="settings-scope-row" data-scope-row="reset">
                                                 <span class="settings-scope-title">Reset</span>
-                                                <div class="settings-scope-options">
-                                                    <button class="settings-scope-option active" data-scope="game" type="button">Game</button>
-                                                    <button class="settings-scope-option active" data-scope="sigmod" type="button">SigMod</button>
-                                                    <button class="settings-scope-option" data-scope="sigfix" type="button" hidden>SigFixes</button>
-                                                </div>
-                                                <button class="settings-icon-action" id="resetSettings" type="button" title="Reset selected settings" aria-label="Reset selected settings">
-                                                    ${icon('reset', 18)}
-                                                </button>
+                                                <div class="settings-scope-options">${scopeButtons}</div>
+                                                <button class="settings-icon-action" id="resetSettings" type="button" title="Reset selected settings" aria-label="Reset selected settings">${icon('reset', 18)}</button>
                                             </div>
                                             <div class="settings-scope-row" data-scope-row="backup">
                                                 <span class="settings-scope-title">Backup</span>
-                                                <div class="settings-scope-options">
-                                                    <button class="settings-scope-option active" data-scope="game" type="button">Game</button>
-                                                    <button class="settings-scope-option active" data-scope="sigmod" type="button">SigMod</button>
-                                                    <button class="settings-scope-option" data-scope="sigfix" type="button" hidden>SigFixes</button>
-                                                </div>
+                                                <div class="settings-scope-options">${scopeButtons}</div>
                                                 <div class="settings-icon-actions">
-                                                    <button class="modButton" id="exportSettings" type="button" title="Export selected settings" aria-label="Export selected settings">
-                                                        Export
-                                                    </button>
-                                                    <button class="modButton" id="importSettings" type="button" title="Import settings from a backup file" aria-label="Import settings from a backup file">
-                                                        Import
-                                                    </button>
+                                                    <button class="modButton" id="exportSettings" type="button" title="Export selected settings" aria-label="Export selected settings">Export</button>
+                                                    <button class="modButton" id="importSettings" type="button" title="Import settings from a backup file" aria-label="Import settings from a backup file">Import</button>
                                                 </div>
                                                 <input id="settingsImportFile" type="file" accept="application/json,.json" hidden>
                                             </div>
-                                        </div>
-                                    </section>
-                                    <section class="settings-section analytics-section">
-                                        <div class="analytics-row">
-                                            <div class="analytics-copy">
-                                                <span class="analytics-title">Analytics</span>
-                                                <span class="analytics-description">Helps improve SigMod</span>
-                                            </div>
-                                            ${this.checkboxHtml('analyticsEnabled', 'analytics', 'on', 'off')}
                                         </div>
                                     </section>
                                 </div>
@@ -6815,15 +5857,7 @@
                                     <span>SigMod V<span id="sigmod-version">${BUILD.release}</span> by Cursed</span>
                                 </div>
                                 <span>Thanks to</span>
-                                <ul class="brand_credits">
-                                    <li>Jb</li>
-                                    <li>Black</li>
-                                    <li>8y8x</li>
-                                    <li>Dreamz</li>
-                                    <li>Ultra</li>
-                                    <li>Xaris</li>
-                                    <li>Benzofury</li>
-                                </ul>
+                                <ul class="brand_credits">${credits.map((name) => `<li>${name}</li>`).join('')}</ul>
                                 <p>for contributing to the mod's evolution into what it is today.</p>
                                 <div class="sigmod-community">
                                     <div class="community-header">Community</div>
@@ -6833,9 +5867,7 @@
                                                 <path d="M19.4566 5.35132C21.7154 8.83814 22.8309 12.7712 22.4139 17.299C22.4121 17.3182 22.4026 17.3358 22.3876 17.3473C20.6771 18.666 19.0199 19.4663 17.3859 19.9971C17.3732 20.0011 17.3596 20.0009 17.347 19.9964C17.3344 19.992 17.3234 19.9835 17.3156 19.9721C16.9382 19.4207 16.5952 18.8393 16.2947 18.2287C16.2774 18.1928 16.2932 18.1495 16.3287 18.1353C16.8734 17.9198 17.3914 17.6615 17.8896 17.3557C17.9289 17.3316 17.9314 17.2725 17.8951 17.2442C17.7894 17.1617 17.6846 17.0751 17.5844 16.9885C17.5656 16.9725 17.5404 16.9693 17.5191 16.9801C14.2844 18.5484 10.7409 18.5484 7.46792 16.9801C7.44667 16.9701 7.42142 16.9735 7.40317 16.9893C7.30317 17.0759 7.19817 17.1617 7.09342 17.2442C7.05717 17.2725 7.06017 17.3316 7.09967 17.3557C7.59792 17.6557 8.11592 17.9198 8.65991 18.1363C8.69517 18.1505 8.71192 18.1928 8.69442 18.2287C8.40042 18.8401 8.05742 19.4215 7.67292 19.9729C7.65617 19.9952 7.62867 20.0055 7.60267 19.9971C5.97642 19.4663 4.31917 18.666 2.60868 17.3473C2.59443 17.3358 2.58418 17.3174 2.58268 17.2982C2.23418 13.3817 2.94442 9.41613 5.53717 5.35053C5.54342 5.33977 5.55292 5.33137 5.56392 5.32638C6.83967 4.71165 8.20642 4.25939 9.63491 4.00111C9.66091 3.99691 9.68691 4.00951 9.70041 4.03365C9.87691 4.36176 10.0787 4.78252 10.2152 5.12637C11.7209 4.88489 13.2502 4.88489 14.7874 5.12637C14.9239 4.78987 15.1187 4.36176 15.2944 4.03365C15.3007 4.02167 15.3104 4.01208 15.3221 4.00623C15.3339 4.00039 15.3471 3.99859 15.3599 4.00111C16.7892 4.26018 18.1559 4.71244 19.4306 5.32638C19.4419 5.33137 19.4511 5.33977 19.4566 5.35132ZM10.9807 12.798C10.9964 11.6401 10.1924 10.6821 9.18316 10.6821C8.18217 10.6821 7.38592 11.6317 7.38592 12.798C7.38592 13.9639 8.19792 14.9136 9.18316 14.9136C10.1844 14.9136 10.9807 13.9639 10.9807 12.798ZM17.6261 12.798C17.6419 11.6401 16.8379 10.6821 15.8289 10.6821C14.8277 10.6821 14.0314 11.6317 14.0314 12.798C14.0314 13.9639 14.8434 14.9136 15.8289 14.9136C16.8379 14.9136 17.6261 13.9639 17.6261 12.798Z" fill="currentColor"></path>
                                             </svg>
                                         </div>
-                                        <div class="community-discord">
-                                            <a href="https://dsc.gg/sigmodz" target="_blank">dsc.gg/sigmodz</a>
-                                        </div>
+                                        <div class="community-discord"><a href="https://dsc.gg/sigmodz" target="_blank">dsc.gg/sigmodz</a></div>
                                     </div>
                                 </div>
                                 <div>Install <a href="https://greasyfork.org/scripts/483587-sigmally-fixes-v2" target="_blank">Sigmally Fixes</a> for better performance!</div>
@@ -6910,6 +5942,32 @@
             const setting = path ? ` data-setting="${path}"` : '';
             const values = checkedValue ? ` data-checked-value="${checkedValue}" data-unchecked-value="${uncheckedValue}"` : '';
             return `<div class="modCheckbox"><input id="${id}" type="checkbox"${setting}${values}><label class="cbx" for="${id}"></label></div>`;
+        }
+        macroKeyRow(tag, label, id, name, dataLabel, path, info = '', infoPos = 'up') {
+            const rowClass = tag === 'label' ? 'macroRow settings-item' : 'stats-line justify-sb settings-item';
+            const labelSpan = tag === 'label' ? `<span class="text">${label}</span>` : `<span>${label}</span>`;
+            const titleHtml = info ? `<span class="flex align-center g-5">${labelSpan}${this.infoBtn(info, infoPos)}</span>` : labelSpan;
+            return `<${tag} class="${rowClass}">${titleHtml}<input id="${id}" class="keybinding" name="${name}" data-label="${dataLabel}" data-setting="${path}" maxlength="1" placeholder="..."></${tag}>`;
+        }
+        settingToggleRow(
+            label,
+            id,
+            path = '',
+            {
+                rowClass = 'justify-sb w-100 settings-item',
+                textClass = '',
+                title = '',
+                wrapClass = '',
+                checkedValue = '',
+                uncheckedValue = '',
+            } = {}
+        ) {
+            const attrs = `${textClass ? ` class="${textClass}"` : ''}${title ? ` title="${title}"` : ''}`;
+            const labelHtml = wrapClass ? `<div class="${wrapClass}"><span${attrs}>${label}</span></div>` : `<span${attrs}>${label}</span>`;
+            return `<div class="${rowClass}">${labelHtml}${this.checkboxHtml(id, path, checkedValue, uncheckedValue)}</div>`;
+        }
+        partySliderRow(label, id, path, min, max, step, badgeId, badgeText) {
+            return `<div class="settings-item chat-menu-row"><span class="text">${label}</span><div class="centerXY g-10" style="min-width: 170px;"><span class="mod_badge" id="${badgeId}">${badgeText}</span><input type="range" class="modSlider" id="${id}" min="${min}" max="${max}" step="${step}" data-setting="${path}" data-number style="width: 120px;"></div></div>`;
         }
         checkRowInline(label, id, path = '', checkedValue = '', uncheckedValue = '') {
             const setting = path ? ` data-setting="${path}"` : '';
@@ -8100,8 +7158,6 @@
                     return row;
                 })
             );
-            if (title) title.textContent = this.mouseButtonLabel(this.activeMouseButton);
-            if (select instanceof HTMLSelectElement) select.value = action ?? '';
             if (actionLabel && this.activeMouseButton > 4) extra.setAttribute('data-active-action', actionLabel);
         }
     }
@@ -9142,9 +8198,6 @@
         updateKeybindingConflicts() {
             return this.menu.keybinds.updateKeybindingConflicts();
         }
-        renderMouseBindingEditor() {
-            return this.menu.renderMouseBindingEditor();
-        }
         readStoredSettings(key) {
             const value = readLocalJson(key, null);
             return isObject(value) ? value : null;
@@ -9359,7 +8412,7 @@
             this.updateMacroSpeedLabel();
             this.updatePartySliderLabels();
             this.updateKeybindingConflicts();
-            this.renderMouseBindingEditor();
+            this.menu.mouseBinder.renderMouseBindingEditor();
         }
         readGameSettings() {
             const value = readLocalJson(STORAGE.gameSettings, {});
@@ -10039,295 +9092,6 @@
             );
         }
     }
-    class GradientEditor {
-        constructor(app2, resources, getEditor, onUpdatePreview) {
-            this.app = app2;
-            this.resources = resources;
-            this.getEditor = typeof getEditor === 'function' ? getEditor : () => null;
-            this.onUpdatePreview = typeof onUpdatePreview === 'function' ? onUpdatePreview : () => {};
-            this.gradientStops = [
-                { color: '#0b1020', position: 0 },
-                { color: '#274c77', position: 52 },
-                { color: '#7b2cbf', position: 100 },
-            ];
-            this.editorPickers = /* @__PURE__ */ new Map();
-            this.editorColorInputs = /* @__PURE__ */ new Map();
-            this.editorAlwan = null;
-            this.gradientDrag = null;
-        }
-        get editor() {
-            return this.getEditor();
-        }
-        value(id) {
-            const element = this.editor?.querySelector(`#${id}`);
-            const input =
-                element instanceof HTMLInputElement || element instanceof HTMLSelectElement ? element : this.editorColorInputs.get(id);
-            return input instanceof HTMLInputElement || input instanceof HTMLSelectElement ? input.value : '';
-        }
-        syncGradientStopInputs() {
-            if (!this.editor) return;
-            for (const input of this.editor.querySelectorAll('[data-gradient-stop-color]')) {
-                if (!(input instanceof HTMLInputElement)) continue;
-                const index = Number(input.dataset.gradientStopColor);
-                if (!this.gradientStops[index]) continue;
-                if (/^#[0-9a-f]{6}$/i.test(input.value)) this.gradientStops[index].color = input.value;
-            }
-            for (const input of this.editor.querySelectorAll('[data-gradient-stop-position]')) {
-                if (!(input instanceof HTMLInputElement)) continue;
-                const index = Number(input.dataset.gradientStopPosition);
-                if (!this.gradientStops[index]) continue;
-                this.gradientStops[index].position = clamp(Number(input.value) || 0, 0, 100);
-            }
-        }
-        renderGradientStops() {
-            if (!this.editor) return;
-            this.destroyGradientStopPickers();
-            const list = this.editor.querySelector('#theme-gradient-stop-list');
-            const layer = this.editor.querySelector('#theme-gradient-marker-layer');
-            if (!(list instanceof HTMLElement) || !(layer instanceof HTMLElement)) return;
-            list.replaceChildren();
-            layer.replaceChildren();
-            this.gradientStops.forEach((stop, index) => {
-                const marker = createElement('button', {
-                    className: 'theme-gradient-marker',
-                    attributes: {
-                        type: 'button',
-                        'data-gradient-marker': index,
-                        'aria-label': `Gradient stop ${index + 1}`,
-                    },
-                });
-                marker.style.left = `${clamp(stop.position, 0, 100)}%`;
-                marker.style.background = stop.color;
-                layer.append(marker);
-                const row = createElement('div', {
-                    className: 'theme-gradient-stop-row',
-                });
-                const number = createElement('span', {
-                    className: 'theme-gradient-stop-number',
-                    text: String(index + 1),
-                });
-                const color = createElement('input', {
-                    className: 'theme-gradient-color-input',
-                    attributes: {
-                        id: `theme-gradient-color-${index}`,
-                        type: 'color',
-                        value: stop.color,
-                        'data-gradient-stop-color': index,
-                        'aria-label':
-                            this.app.i18n?.message('Color for gradient stop {index}', { index: index + 1 }) ??
-                            `Color for gradient stop ${index + 1}`,
-                    },
-                });
-                color.value = stop.color;
-                const position = createElement('input', {
-                    className: 'form-control theme-gradient-position',
-                    attributes: {
-                        type: 'number',
-                        min: '0',
-                        max: '100',
-                        step: '1',
-                        value: Math.round(stop.position),
-                        'data-gradient-stop-position': index,
-                        'aria-label':
-                            this.app.i18n?.message('Position for gradient stop {index}', { index: index + 1 }) ??
-                            `Position for gradient stop ${index + 1}`,
-                    },
-                });
-                position.value = String(Math.round(stop.position));
-                const suffix = createElement('span', {
-                    className: 'theme-gradient-percent',
-                    text: '%',
-                });
-                const remove = createElement('button', {
-                    className: 'theme-gradient-remove',
-                    icon: 'trash',
-                    iconSize: 12,
-                    attributes: {
-                        type: 'button',
-                        'data-remove-gradient-stop': index,
-                        'aria-label':
-                            this.app.i18n?.message('Remove gradient stop {index}', { index: index + 1 }) ??
-                            `Remove gradient stop ${index + 1}`,
-                    },
-                });
-                if (this.gradientStops.length <= 2) remove.disabled = true;
-                row.append(number, color, position, suffix, remove);
-                list.append(row);
-            });
-            if (this.editorAlwan) this.upgradeGradientStopPickers();
-            this.onUpdatePreview();
-        }
-        addGradientStop() {
-            if (this.gradientStops.length >= 6) {
-                const hint = this.editor?.querySelector('#theme-editor-hint');
-                if (hint) {
-                    hint.textContent = this.app.i18n?.message('A gradient can have up to 6 stops.') ?? 'A gradient can have up to 6 stops.';
-                    hint.classList.add('is-error');
-                }
-                return;
-            }
-            const sorted = [...this.gradientStops].sort((a, b) => a.position - b.position);
-            let bestStart = 0;
-            let bestEnd = 100;
-            let gap = -1;
-            for (let index = 0; index < sorted.length - 1; index += 1) {
-                const currentGap = sorted[index + 1].position - sorted[index].position;
-                if (currentGap > gap) {
-                    gap = currentGap;
-                    bestStart = sorted[index].position;
-                    bestEnd = sorted[index + 1].position;
-                }
-            }
-            const position = Math.round((bestStart + bestEnd) / 2);
-            let before = sorted[0];
-            for (const stop of sorted) {
-                if (stop.position <= position) before = stop;
-            }
-            this.gradientStops.push({
-                color: before?.color || '#ffffff',
-                position,
-            });
-            this.renderGradientStops();
-        }
-        removeGradientStop(index) {
-            if (this.gradientStops.length <= 2 || !this.gradientStops[index]) return;
-            this.gradientStops.splice(index, 1);
-            this.renderGradientStops();
-        }
-        setupGradientDrag() {
-            if (!this.editor) return;
-            this.resources.listen(this.editor, 'pointerdown', (event) => {
-                const marker = event.target instanceof Element ? event.target.closest('[data-gradient-marker]') : null;
-                if (!(marker instanceof HTMLElement)) return;
-                const track = this.editor?.querySelector('#theme-gradient-stop-track');
-                if (!(track instanceof HTMLElement)) return;
-                event.preventDefault();
-                const index = Number(marker.dataset.gradientMarker);
-                if (!this.gradientStops[index]) return;
-                this.gradientDrag = {
-                    index,
-                    pointerId: event.pointerId,
-                    track,
-                };
-                marker.setPointerCapture?.(event.pointerId);
-                this.updateGradientDrag(event);
-            });
-            this.resources.listen(window, 'pointermove', (event) => {
-                if (!this.gradientDrag || event.pointerId !== this.gradientDrag.pointerId) return;
-                this.updateGradientDrag(event);
-            });
-            const end = (event) => {
-                if (!this.gradientDrag || event.pointerId !== this.gradientDrag.pointerId) return;
-                this.gradientDrag = null;
-            };
-            this.resources.listen(window, 'pointerup', end);
-            this.resources.listen(window, 'pointercancel', end);
-        }
-        updateGradientDrag(event) {
-            const drag = this.gradientDrag;
-            if (!drag || !this.gradientStops[drag.index]) return;
-            const rect = drag.track.getBoundingClientRect();
-            if (rect.width <= 0) return;
-            const position = clamp(((event.clientX - rect.left) / rect.width) * 100, 0, 100);
-            this.gradientStops[drag.index].position = Math.round(position);
-            const positionInput = this.editor?.querySelector(`[data-gradient-stop-position="${drag.index}"]`);
-            if (positionInput instanceof HTMLInputElement) positionInput.value = String(Math.round(position));
-            this.onUpdatePreview();
-        }
-        destroyGradientStopPickers() {
-            for (const [key, picker] of [...this.editorPickers]) {
-                if (!String(key).startsWith('stop:')) continue;
-                if (typeof picker?.destroy === 'function') picker.destroy();
-                this.editorPickers.delete(key);
-            }
-        }
-        destroyEditorPickers() {
-            for (const picker of this.editorPickers.values()) {
-                if (typeof picker?.destroy === 'function') picker.destroy();
-            }
-            this.editorPickers.clear();
-            this.editorColorInputs.clear();
-        }
-        createEditorPicker(key, input, color, onChange) {
-            if (!this.editorAlwan || !(input instanceof HTMLInputElement)) return;
-            const old = this.editorPickers.get(key);
-            if (typeof old?.destroy === 'function') old.destroy();
-            let picker;
-            try {
-                picker = new this.editorAlwan(`#${input.id}`, {
-                    id: `theme-editor-picker-${String(key).replace(/[^a-z0-9_-]/gi, '-')}`,
-                    color,
-                    theme: 'dark',
-                    opacity: false,
-                    format: 'hex',
-                    swatches: ['#0d0d0d', '#ffffff', '#6871f1', '#7b2cbf', '#287a78', '#8d2025'],
-                });
-            } catch (error) {
-                this.app.logger.warnOnce(`theme-editor-picker-${key}`, 'Unable to initialize a theme color picker', error);
-                return;
-            }
-            this.editorPickers.set(key, picker);
-            if (!String(key).startsWith('stop:')) this.editorColorInputs.set(input.id, input);
-            if (typeof picker.on === 'function') {
-                const handleColorChange = (event) => {
-                    const value = typeof event?.hex === 'string' ? event.hex.slice(0, 7) : null;
-                    if (!value) return;
-                    input.value = value;
-                    input.dispatchEvent(new Event('input', { bubbles: true }));
-                    input.dispatchEvent(new Event('change', { bubbles: true }));
-                    onChange(value);
-                    this.onUpdatePreview();
-                };
-                picker.on('change', handleColorChange);
-                picker.on('color', handleColorChange);
-            }
-        }
-        upgradeEditorColorPickers() {
-            if (!this.editor || !this.editorAlwan) return;
-            const definitions = [
-                ['static-bg', 'theme-editor-bgcolorinput'],
-                ['static-text', 'theme-editor-colorinput'],
-                ['gradient-text', 'theme-editor-gcolor2'],
-                ['image-text', 'theme-editor-textcolorImage'],
-            ];
-            for (const [key, id] of definitions) {
-                const input = this.editor.querySelector(`#${id}`);
-                if (!(input instanceof HTMLInputElement)) continue;
-                this.createEditorPicker(key, input, input.value, (value) => {
-                    input.value = value;
-                });
-            }
-            this.upgradeGradientStopPickers();
-        }
-        upgradeGradientStopPickers() {
-            if (!this.editor || !this.editorAlwan) return;
-            this.destroyGradientStopPickers();
-            for (const input of this.editor.querySelectorAll('[data-gradient-stop-color]')) {
-                if (!(input instanceof HTMLInputElement)) continue;
-                const index = Number(input.dataset.gradientStopColor);
-                const stop = this.gradientStops[index];
-                if (!stop) continue;
-                this.createEditorPicker(`stop:${index}`, input, stop.color, (value) => {
-                    if (this.gradientStops[index]) this.gradientStops[index].color = value;
-                });
-            }
-        }
-        gradientValue() {
-            const stops = [...this.gradientStops]
-                .map((stop) => ({
-                    color: /^#[0-9a-f]{6}$/i.test(stop.color) ? stop.color : '#ffffff',
-                    position: clamp(Number(stop.position) || 0, 0, 100),
-                }))
-                .sort((a, b) => a.position - b.position)
-                .map((stop) => `${stop.color} ${Math.round(stop.position)}%`)
-                .join(', ');
-            const type = this.value('gradient-type') || 'linear';
-            const angle = clamp(Number(this.value('g_angle')) || 0, 0, 360);
-            if (type === 'radial') return `radial-gradient(circle at center, ${stops})`;
-            if (type === 'conic') return `conic-gradient(from ${angle}deg at center, ${stops})`;
-            return `linear-gradient(${angle}deg, ${stops})`;
-        }
-    }
     class ThemeController extends FeatureController {
         constructor(app2, name) {
             super(app2, name);
@@ -10339,13 +9103,10 @@
             this.originalStyles = /* @__PURE__ */ new WeakMap();
             this.originalClasses = /* @__PURE__ */ new WeakMap();
             this.trackedElements = /* @__PURE__ */ new Set();
-            this.editorType = 'gradient';
-            this.gradientEditor = new GradientEditor(
-                app2,
-                this.resources,
-                () => this.editor,
-                () => this.updateEditorPreview()
-            );
+            this.editorType = 'color';
+            this.editorPickers = /* @__PURE__ */ new Map();
+            this.editorColorInputs = /* @__PURE__ */ new Map();
+            this.editorAlwan = null;
             this.defaults = [
                 {
                     name: 'Dark',
@@ -10755,7 +9516,6 @@
             if (!(this.container instanceof HTMLElement)) throw new Error('Theme container is unavailable');
             this.installCompatibility();
             this.createEditor();
-            this.gradientEditor.setupGradientDrag();
             this.renderThemes();
             this.resources.listen(document, 'sigmod:languagechange', () => {
                 const hint = this.editor?.querySelector('#theme-editor-hint');
@@ -10767,8 +9527,8 @@
                 .load('colorPicker')
                 .then((Alwan) => {
                     if (this.resources.disposed || typeof Alwan !== 'function') return;
-                    this.gradientEditor.editorAlwan = Alwan;
-                    this.gradientEditor.upgradeEditorColorPickers();
+                    this.editorAlwan = Alwan;
+                    this.upgradeEditorColorPickers();
                 })
                 .catch((error) =>
                     this.app.logger.warnOnce(
@@ -10867,40 +9627,15 @@
                     <button type="button" class="theme-editor-close" id="closeThemeEditor" aria-label="Close theme editor">${icon('close', 16)}</button>
                 </div>
                 <div class="theme-editor-type-switch" role="tablist" aria-label="Theme type">
-                    <button type="button" data-theme-editor-type="color">Color</button>
-                    <button type="button" data-theme-editor-type="gradient" class="is-active">Gradient</button>
+                    <button type="button" data-theme-editor-type="color" class="is-active">Color</button>
                     <button type="button" data-theme-editor-type="image">Image</button>
                 </div>
                 <div class="theme-editor-grid">
                     <div class="theme-editor-controls">
-                        <section id="theme_editor_color" class="theme-editor-tab" hidden>
+                        <section id="theme_editor_color" class="theme-editor-tab">
                             <div class="theme-editor-section-title">Colors</div>
                             <label class="theme-editor-row"><span>Background</span><input type="color" value="#111111" id="theme-editor-bgcolorinput"></label>
                             <label class="theme-editor-row"><span>Text</span><input type="color" value="#ffffff" id="theme-editor-colorinput"></label>
-                        </section>
-
-                        <section id="theme_editor_gradient" class="theme-editor-tab">
-                            <div class="theme-editor-section-head">
-                                <div class="theme-editor-section-title">Gradient</div>
-                                <button type="button" class="theme-editor-small-btn" id="theme-editor-add-stop">${icon('plus', 12)}<span>Stop</span></button>
-                            </div>
-                            <label class="theme-editor-row">
-                                <span>Type</span>
-                                <select id="gradient-type" class="form-control theme-editor-select">
-                                    <option value="linear">Linear</option>
-                                    <option value="radial">Radial</option>
-                                    <option value="conic">Conic</option>
-                                </select>
-                            </label>
-                            <label class="theme-editor-row" id="theme-editor-gradient_angle">
-                                <span id="gradient_angle_text">Angle \xB7 135\xB0</span>
-                                <input type="range" class="modSlider theme-editor-angle-slider" id="g_angle" value="135" min="0" max="360" step="1">
-                            </label>
-                            <div class="theme-gradient-track" id="theme-gradient-stop-track" aria-label="Gradient stop positions">
-                                <div class="theme-gradient-marker-layer" id="theme-gradient-marker-layer"></div>
-                            </div>
-                            <div class="theme-gradient-stop-list scroll" id="theme-gradient-stop-list"></div>
-                            <label class="theme-editor-row"><span>Text</span><input type="color" value="#ffffff" id="theme-editor-gcolor2"></label>
                         </section>
 
                         <section id="theme_editor_image" class="theme-editor-tab" hidden>
@@ -10940,11 +9675,10 @@
                 </div>
             `;
             this.editor = editor;
-            this.gradientEditor.renderGradientStops();
             this.updateEditorPreview();
             this.resources.add(() => {
                 this.editorAnimation?.cancel();
-                this.gradientEditor.destroyEditorPickers();
+                this.destroyEditorPickers();
                 editor.remove();
                 if (this.editor === editor) this.editor = null;
             });
@@ -11038,18 +9772,9 @@
             }
             const typeButton = target.closest('[data-theme-editor-type]');
             if (typeButton instanceof HTMLButtonElement) {
-                this.editorType = typeButton.dataset.themeEditorType || 'gradient';
+                this.editorType = typeButton.dataset.themeEditorType || 'color';
                 this.updateEditorPreview();
-                this.gradientEditor.upgradeEditorColorPickers();
-                return;
-            }
-            if (target.closest('#theme-editor-add-stop')) {
-                this.gradientEditor.addGradientStop();
-                return;
-            }
-            const remove = target.closest('[data-remove-gradient-stop]');
-            if (remove instanceof HTMLElement) {
-                this.gradientEditor.removeGradientStop(Number(remove.dataset.removeGradientStop));
+                this.upgradeEditorColorPickers();
                 return;
             }
             if (target.closest('#saveTheme')) this.saveEditorTheme(this.editorType);
@@ -11064,14 +9789,13 @@
                 className: 'modAlert theme-editor-modal',
                 closeOnBackdrop: true,
             });
-            this.gradientEditor.upgradeEditorColorPickers();
+            this.upgradeEditorColorPickers();
             this.updateEditorPreview();
             this.setEditorHint('Right-click a custom preset later to delete it.');
             this.editor.querySelector('#themeEditorName')?.focus();
         }
         hideEditor() {
             this.app.features.get('modal')?.close('theme-editor');
-            this.gradientEditor.gradientDrag = null;
         }
         setEditorHint(source, isError = false) {
             const hint = this.editor?.querySelector('#theme-editor-hint');
@@ -11082,41 +9806,18 @@
         }
         updateEditorPreview() {
             if (!this.editor) return;
-            this.gradientEditor.syncGradientStopInputs();
             for (const button of this.editor.querySelectorAll('[data-theme-editor-type]')) {
                 button.classList.toggle('is-active', button.dataset.themeEditorType === this.editorType);
             }
             const colorPanel = this.editor.querySelector('#theme_editor_color');
-            const gradientPanel = this.editor.querySelector('#theme_editor_gradient');
             const imagePanel = this.editor.querySelector('#theme_editor_image');
             if (colorPanel instanceof HTMLElement) colorPanel.hidden = this.editorType !== 'color';
-            if (gradientPanel instanceof HTMLElement) gradientPanel.hidden = this.editorType !== 'gradient';
             if (imagePanel instanceof HTMLElement) imagePanel.hidden = this.editorType !== 'image';
-            const gradientType = this.value('gradient-type') || 'linear';
-            const angleRow = this.editor.querySelector('#theme-editor-gradient_angle');
-            if (angleRow instanceof HTMLElement) angleRow.hidden = gradientType === 'radial';
-            const angleText = this.editor.querySelector('#gradient_angle_text');
-            if (angleText) {
-                const angle = Math.round(Number(this.value('g_angle')) || 0);
-                angleText.textContent = this.app.i18n?.message('Angle \xB7 {angle}\xB0', { angle }) ?? `Angle \xB7 ${angle}\xB0`;
-            }
-            const track = this.editor.querySelector('#theme-gradient-stop-track');
-            if (track instanceof HTMLElement) track.style.background = this.gradientEditor.gradientValue();
-            for (const marker of this.editor.querySelectorAll('[data-gradient-marker]')) {
-                const index = Number(marker.getAttribute('data-gradient-marker'));
-                const stop = this.gradientEditor.gradientStops[index];
-                if (!(marker instanceof HTMLElement) || !stop) continue;
-                marker.style.left = `${clamp(stop.position, 0, 100)}%`;
-                marker.style.background = stop.color;
-            }
             let background = '#111111';
             let text = '#ffffff';
             if (this.editorType === 'color') {
                 background = this.value('theme-editor-bgcolorinput') || '#111111';
                 text = this.value('theme-editor-colorinput') || '#ffffff';
-            } else if (this.editorType === 'gradient') {
-                background = this.gradientEditor.gradientValue();
-                text = this.value('theme-editor-gcolor2') || '#ffffff';
             } else {
                 const image = this.safeImageUrl(this.value('theme-editor-imagelink'));
                 background = image ? `url("${image}")` : '#111111';
@@ -11150,10 +9851,6 @@
             if (type === 'color') {
                 background = this.value('theme-editor-bgcolorinput') || '#111111';
                 text = this.value('theme-editor-colorinput') || '#ffffff';
-            } else if (type === 'gradient') {
-                if (this.gradientEditor.gradientStops.length < 2) return;
-                background = this.gradientEditor.gradientValue();
-                text = this.value('theme-editor-gcolor2') || '#ffffff';
             } else {
                 background = this.safeImageUrl(this.value('theme-editor-imagelink'));
                 text = this.value('theme-editor-textcolorImage') || '#ffffff';
@@ -11454,7 +10151,59 @@
             }
         }
         value(id) {
-            return this.gradientEditor.value(id);
+            const element = this.editor?.querySelector(`#${id}`);
+            const input =
+                element instanceof HTMLInputElement || element instanceof HTMLSelectElement ? element : this.editorColorInputs.get(id);
+            return input instanceof HTMLInputElement || input instanceof HTMLSelectElement ? input.value : '';
+        }
+        destroyEditorPickers() {
+            for (const picker of this.editorPickers.values()) {
+                if (typeof picker?.destroy === 'function') picker.destroy();
+            }
+            this.editorPickers.clear();
+            this.editorColorInputs.clear();
+        }
+        upgradeEditorColorPickers() {
+            if (!this.editor || !this.editorAlwan) return;
+            const definitions = [
+                ['static-bg', 'theme-editor-bgcolorinput'],
+                ['static-text', 'theme-editor-colorinput'],
+                ['image-text', 'theme-editor-textcolorImage'],
+            ];
+            for (const [key, id] of definitions) {
+                const input = this.editor.querySelector(`#${id}`);
+                if (!(input instanceof HTMLInputElement)) continue;
+                const old = this.editorPickers.get(key);
+                if (typeof old?.destroy === 'function') old.destroy();
+                let picker;
+                try {
+                    picker = new this.editorAlwan(`#${input.id}`, {
+                        id: `theme-editor-picker-${key}`,
+                        color: input.value,
+                        theme: 'dark',
+                        opacity: false,
+                        format: 'hex',
+                        swatches: ['#0d0d0d', '#ffffff', '#6871f1', '#7b2cbf', '#287a78', '#8d2025'],
+                    });
+                } catch (error) {
+                    this.app.logger.warnOnce(`theme-editor-picker-${key}`, 'Unable to initialize a theme color picker', error);
+                    continue;
+                }
+                this.editorPickers.set(key, picker);
+                this.editorColorInputs.set(input.id, input);
+                if (typeof picker.on === 'function') {
+                    const handleColorChange = (event) => {
+                        const value = typeof event?.hex === 'string' ? event.hex.slice(0, 7) : null;
+                        if (!value) return;
+                        input.value = value;
+                        input.dispatchEvent(new Event('input', { bubbles: true }));
+                        input.dispatchEvent(new Event('change', { bubbles: true }));
+                        this.updateEditorPreview();
+                    };
+                    picker.on('change', handleColorChange);
+                    picker.on('color', handleColorChange);
+                }
+            }
         }
         findTheme(name) {
             return [...this.defaults, ...this.orderly, ...this.customThemes()].find((theme) => theme.name === name);
@@ -12374,18 +11123,20 @@
             this.resources.add(this.app.backend.on('open', () => this.publishUser()));
             this.resources.listen(document, 'click', (event) => this.handleHourlyClick(event), true);
         }
+        getHourlyHandler(target) {
+            const hourly = typeof target.hourly === 'function' ? target.hourly : Element.prototype.hourly;
+            return typeof hourly === 'function' ? hourly : null;
+        }
         handleHourlyClick(event) {
             const target = event.target instanceof Element ? event.target.closest('#free-chest-button') : null;
-            if (!(target instanceof HTMLElement)) return;
-            const hourly = typeof target.hourly === 'function' ? target.hourly : Element.prototype.hourly;
-            if (typeof hourly !== 'function') return;
+            if (!(target instanceof HTMLElement) || !this.getHourlyHandler(target)) return;
             event.preventDefault();
             event.stopImmediatePropagation();
             this.runHourlyWithoutAdblockGuard(target);
         }
         runHourlyWithoutAdblockGuard(button) {
-            const hourly = typeof button.hourly === 'function' ? button.hourly : Element.prototype.hourly;
-            if (typeof hourly !== 'function') return;
+            const hourly = this.getHourlyHandler(button);
+            if (!hourly) return;
             try {
                 executeHourlyWithAdGuardBypass(hourly, button, []);
             } catch (error) {
@@ -12425,7 +11176,6 @@
         publishUser() {
             if (!this.app.state.user) return;
             const user = { ...this.app.state.user };
-            delete user.token;
             this.app.backend.send('user', {
                 ...user,
                 nick: this.app.state.nickname,
@@ -12532,11 +11282,9 @@
             document.body.append(panel);
             this.app.i18n?.translateTree(panel);
             this.emojiPanel = panel;
-            this.panel = panel;
             this.resources.add(() => {
                 panel.remove();
                 if (this.emojiPanel === panel) this.emojiPanel = null;
-                if (this.panel === panel) this.panel = null;
             });
             const refresh = () => this.renderEmojis(search.value, this.emojiCategory);
             this.resources.listen(search, 'input', refresh);
@@ -13094,18 +11842,15 @@
             const panel = menu?.root?.querySelector('#mod_chat_settings');
             if (!(panel instanceof HTMLElement)) return;
             this.settingsPanel = panel;
-            const locValue = unwrapSettingScalar(this.app.settingsStore.get('macros.keys.location'));
-            const toggleValue = unwrapSettingScalar(this.app.settingsStore.get('macros.keys.toggle.chat'));
-            const locationKey = panel.querySelector('#chat-location-key');
-            if (locationKey instanceof HTMLInputElement) {
-                locationKey.value = menu?.bindingDisplay(locValue) ?? '';
-                locationKey.dataset.bindingValue = typeof locValue === 'string' ? locValue : '';
-            }
-            const toggleKey = panel.querySelector('#chat-toggle-key');
-            if (toggleKey instanceof HTMLInputElement) {
-                toggleKey.value = menu?.bindingDisplay(toggleValue) ?? '';
-                toggleKey.dataset.bindingValue = typeof toggleValue === 'string' ? toggleValue : '';
-            }
+            const bindDisplay = (selector, path) => {
+                const value = unwrapSettingScalar(this.app.settingsStore.get(path));
+                const input = panel.querySelector(selector);
+                if (!(input instanceof HTMLInputElement)) return;
+                input.value = menu?.bindingDisplay(value) ?? '';
+                input.dataset.bindingValue = typeof value === 'string' ? value : '';
+            };
+            bindDisplay('#chat-location-key', 'macros.keys.location');
+            bindDisplay('#chat-toggle-key', 'macros.keys.toggle.chat');
             const bindBoolean = (id, path) => {
                 const input = panel.querySelector(`#${id}`);
                 if (!(input instanceof HTMLInputElement)) return;
@@ -13327,21 +12072,22 @@
                 this.history.unshift(value);
                 if (this.history.length > 50) this.history.pop();
             }
-            if (value.toLowerCase() === '/clear' || value.toLowerCase() === '/c') {
+            const lower = value.toLowerCase();
+            if (lower === '/clear' || lower === '/c') {
                 this.messages?.replaceChildren();
                 this.unreadCount = 0;
                 this.updateScrollState();
                 return;
             }
-            if (value.toLowerCase() === '/party' || value.toLowerCase() === '/p') {
+            if (lower === '/party' || lower === '/p') {
                 this.setMode('party');
                 return;
             }
-            if (value.toLowerCase() === '/main' || value.toLowerCase() === '/m') {
+            if (lower === '/main' || lower === '/m') {
                 this.setMode('main');
                 return;
             }
-            if (value.toLowerCase().startsWith('/p ') || value.toLowerCase().startsWith('/party ')) {
+            if (lower.startsWith('/p ') || lower.startsWith('/party ')) {
                 const partyMsg = value.replace(/^\/(?:party|p)\s+/, '').trim();
                 if (partyMsg && this.app.settings.settings.tag) {
                     this.app.backend.send('chat-message', { message: partyMsg });
@@ -13477,6 +12223,14 @@
             contextMenu.style.top = `${event.pageY - 80}px`;
             document.body.appendChild(contextMenu);
             this.onContext = contextMenu;
+            const disposeContextMenu = () => {
+                contextMenu.remove();
+                this.onContext = null;
+                if (this.contextMenuDisposer) {
+                    this.contextMenuDisposer();
+                    this.contextMenuDisposer = null;
+                }
+            };
             muteButton.addEventListener('click', () => {
                 const confirmMsg =
                     name === 'Spectator'
@@ -13490,22 +12244,10 @@
                         if (message.dataset.name === name) message.remove();
                     });
                 }
-                contextMenu.remove();
-                this.onContext = null;
-                if (this.contextMenuDisposer) {
-                    this.contextMenuDisposer();
-                    this.contextMenuDisposer = null;
-                }
+                disposeContextMenu();
             });
             const closeMenu = (e) => {
-                if (!contextMenu.contains(e.target)) {
-                    contextMenu.remove();
-                    this.onContext = null;
-                    if (this.contextMenuDisposer) {
-                        this.contextMenuDisposer();
-                        this.contextMenuDisposer = null;
-                    }
-                }
+                if (!contextMenu.contains(e.target)) disposeContextMenu();
             };
             this.resources.timeout(() => {
                 document.addEventListener('click', closeMenu);
@@ -13998,10 +12740,7 @@
                         this.lastStatusKey = null;
                         this.syncPublishTimers();
                         this.members.clear();
-                        this.rowCache.forEach((row) => row.remove());
-                        this.rowCache.clear();
-                        const container = this.panel?.querySelector('#members_container');
-                        if (container) container.replaceChildren();
+                        this.clearRowCache();
                         this.expanded = false;
                         if (this.shouldShowPanel()) {
                             this.ensurePanel();
@@ -14046,10 +12785,7 @@
                         path === 'settings.partyShowPing' ||
                         path === 'settings.partyMaxMembers'
                     ) {
-                        this.rowCache.forEach((row) => row.remove());
-                        this.rowCache.clear();
-                        const container = this.panel?.querySelector('#members_container');
-                        if (container) container.replaceChildren();
+                        this.clearRowCache();
                         if (this.shouldShowPanel()) {
                             this.requestRender();
                         }
@@ -14062,6 +12798,32 @@
                 })
             );
             this.updateStyles();
+        }
+        isHeaderVisible() {
+            const settings = this.app.settings.settings;
+            return settings.partyShowHeader !== void 0 ? settings.partyShowHeader !== false : settings.partyShowHeaderTotals !== false;
+        }
+        clearRowCache() {
+            this.rowCache.forEach((row) => row.remove());
+            this.rowCache.clear();
+            const container = this.panel?.querySelector('#members_container');
+            if (container) container.replaceChildren();
+        }
+        normalizeMember(member, selfSid, currentSelfNick) {
+            const isPlaying = Boolean(member.isPlaying ?? member.isAlive);
+            const id = String(member.id);
+            const isSelf = id === selfSid;
+            return {
+                id,
+                tagIndex: Number(member.tagIndex) || 0,
+                nick: (isSelf && currentSelfNick) || (typeof member.nick === 'string' ? member.nick : 'Unnamed'),
+                score: Number(member.score) || 0,
+                skin: typeof member.skin === 'string' ? member.skin : null,
+                color: typeof member.color === 'string' ? member.color : null,
+                isAlive: isPlaying,
+                isPlaying,
+                ping: typeof member.ping === 'number' ? member.ping : null,
+            };
         }
         updateStyles() {
             if (!this.panel) return;
@@ -14093,11 +12855,9 @@
             this.panel.style.setProperty('--party-bg-color', settings.partyBgColor ?? 'rgba(0, 0, 0, 0.4)');
             this.panel.style.setProperty('--party-text-color', settings.partyTextColor ?? '#fafafa');
             this.panel.style.setProperty('--party-border-color', settings.partyBorderColor ?? 'transparent');
-            const showHeader =
-                settings.partyShowHeader !== void 0 ? settings.partyShowHeader !== false : settings.partyShowHeaderTotals !== false;
             const header = this.panel.querySelector('header');
             if (header instanceof HTMLElement) {
-                header.style.display = showHeader ? 'flex' : 'none';
+                header.style.display = this.isHeaderVisible() ? 'flex' : 'none';
             }
         }
         closePanel() {
@@ -14229,11 +12989,7 @@
             });
             totals.append(memberIcon, scoreIcon);
             header.append(title, totals);
-            const showHeader =
-                this.app.settings.settings.partyShowHeader !== void 0
-                    ? this.app.settings.settings.partyShowHeader !== false
-                    : this.app.settings.settings.partyShowHeaderTotals !== false;
-            header.style.display = showHeader ? 'flex' : 'none';
+            header.style.display = this.isHeaderVisible() ? 'flex' : 'none';
             panel.append(header, members);
             panel.style.boxShadow = 'none';
             panel.style.left = `${this.app.settings.settings.partyPanel.x ?? 10}px`;
@@ -14293,20 +13049,8 @@
                 null;
             for (const member of input) {
                 if (!isObject(member) || member.id === void 0) continue;
-                const isPlaying = Boolean(member.isPlaying ?? member.isAlive);
-                const id = String(member.id);
-                const isSelf = id === selfSid;
-                this.members.set(id, {
-                    id,
-                    tagIndex: Number(member.tagIndex) || 0,
-                    nick: (isSelf && currentSelfNick) || (typeof member.nick === 'string' ? member.nick : 'Unnamed'),
-                    score: Number(member.score) || 0,
-                    skin: typeof member.skin === 'string' ? member.skin : null,
-                    color: typeof member.color === 'string' ? member.color : null,
-                    isAlive: isPlaying,
-                    isPlaying,
-                    ping: typeof member.ping === 'number' ? member.ping : null,
-                });
+                const normalized = this.normalizeMember(member, selfSid, currentSelfNick);
+                this.members.set(normalized.id, normalized);
             }
             if (this.shouldShowPanel()) {
                 this.requestRender();
@@ -14318,25 +13062,14 @@
             if (!isObject(member) || member.id === void 0) return;
             const id = String(member.id);
             if (this.members.has(id)) return;
-            const isPlaying = Boolean(member.isPlaying ?? member.isAlive);
             const selfSid = String(this.app.state.backend.sid);
-            const isSelf = id === selfSid;
-            const currentSelfNick = isSelf
-                ? (typeof this.app.state.nickname === 'string' && this.app.state.nickname.trim()) ||
-                  document.querySelector(SELECTORS.nickname)?.value?.trim() ||
-                  null
-                : null;
-            this.members.set(id, {
-                id,
-                tagIndex: Number(member.tagIndex) || 0,
-                nick: (isSelf && currentSelfNick) || (typeof member.nick === 'string' ? member.nick : 'Unnamed'),
-                score: Number(member.score) || 0,
-                skin: typeof member.skin === 'string' ? member.skin : null,
-                color: typeof member.color === 'string' ? member.color : null,
-                isAlive: isPlaying,
-                isPlaying,
-                ping: typeof member.ping === 'number' ? member.ping : null,
-            });
+            const currentSelfNick =
+                id === selfSid
+                    ? (typeof this.app.state.nickname === 'string' && this.app.state.nickname.trim()) ||
+                      document.querySelector(SELECTORS.nickname)?.value?.trim() ||
+                      null
+                    : null;
+            this.members.set(id, this.normalizeMember(member, selfSid, currentSelfNick));
             if (this.shouldShowPanel()) {
                 this.requestRender();
             }
@@ -14525,11 +13258,9 @@
                 title.textContent = currentTag ? this.message('Party {tag}', { tag: currentTag }) : this.message('Party');
             }
             const settings = this.app.settings.settings;
-            const showHeader =
-                settings.partyShowHeader !== void 0 ? settings.partyShowHeader !== false : settings.partyShowHeaderTotals !== false;
             const header = panel.querySelector('header');
             if (header instanceof HTMLElement) {
-                header.style.display = showHeader ? 'flex' : 'none';
+                header.style.display = this.isHeaderVisible() ? 'flex' : 'none';
             }
             if (totals instanceof HTMLElement) {
                 totals.style.display = 'flex';
@@ -14935,18 +13666,6 @@
                 event.stopPropagation();
                 return;
             }
-            if (!event.repeat && event.isTrusted) {
-                const record = (values, prefix = 'macros.keys') => {
-                    for (const [name, value] of Object.entries(values || {})) {
-                        const path = `${prefix}.${name}`;
-                        const binding = unwrapSettingScalar(value);
-                        if (path !== 'macros.keys.ping' && typeof binding === 'string' && this.matches(event, binding))
-                            this.app.keybindUsage.record(path, binding);
-                        else if (value && typeof value === 'object' && !Array.isArray(value)) record(value, path);
-                    }
-                };
-                record(this.app.settingsStore.get('macros.keys'));
-            }
             if (this.app.inputOwnership?.ownsKeyEvent(event)) return;
             const key = String(event.key).toLowerCase();
             const keys = this.app.settings?.macros?.keys;
@@ -14974,71 +13693,36 @@
             ) {
                 this.nudgeVertical();
             }
-            if (this.matches(event, keys.toggle?.menu)) {
+            const runBinding = (binding, action, allowed = true) => {
+                if (!allowed || !this.matches(event, binding)) return false;
                 if (event.key === 'Dead') event.preventDefault();
-                this.toggleMenu();
+                action();
+                return true;
+            };
+            runBinding(keys.toggle?.menu, () => this.toggleMenu());
+            if (
+                !runBinding(keys.splits?.double, () => this.split(2)) &&
+                !runBinding(keys.splits?.triple, () => this.split(3)) &&
+                !runBinding(keys.splits?.quad, () => this.split(4)) &&
+                !runBinding(keys.splits?.doubleTrick, () => this.trickSplit(2))
+            ) {
+                runBinding(keys.splits?.selfTrick, () => this.trickSplit(4));
             }
-            if (this.matches(event, keys.splits?.double)) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.split(2);
-            } else if (this.matches(event, keys.splits?.triple)) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.split(3);
-            } else if (this.matches(event, keys.splits?.quad)) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.split(4);
-            } else if (this.matches(event, keys.splits?.doubleTrick)) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.trickSplit(2);
-            } else if (this.matches(event, keys.splits?.selfTrick)) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.trickSplit(4);
-            }
-            if (this.matches(event, keys.line?.horizontal) && isMenuClosed()) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.toggleLock('horizontal');
-            }
-            if (this.matches(event, keys.line?.vertical) && isMenuClosed()) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.toggleLock('vertical');
-            }
-            if (this.matches(event, keys.line?.fixed) && isMenuClosed()) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.toggleLock('fixed');
-            }
-            if (this.matches(event, keys.location)) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.sendLocation();
-            }
-            if (this.matches(event, keys.toggle?.chat)) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.toggleChat();
-            }
-            if (this.matches(event, keys.toggle?.names)) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.toggleSetting('showNames');
-            }
-            if (this.matches(event, keys.toggle?.skins)) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.toggleSetting('showSkins');
-            }
-            if (this.matches(event, keys.toggle?.autoRespawn)) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.toggleSetting('autoRespawn');
-            }
-            if (this.matches(event, keys.toggle?.party)) {
-                if (event.key === 'Dead') event.preventDefault();
+            const menuClosed = isMenuClosed();
+            runBinding(keys.line?.horizontal, () => this.toggleLock('horizontal'), menuClosed);
+            runBinding(keys.line?.vertical, () => this.toggleLock('vertical'), menuClosed);
+            runBinding(keys.line?.fixed, () => this.toggleLock('fixed'), menuClosed);
+            runBinding(keys.location, () => this.sendLocation());
+            runBinding(keys.toggle?.chat, () => this.toggleChat());
+            runBinding(keys.toggle?.names, () => this.toggleSetting('showNames'));
+            runBinding(keys.toggle?.skins, () => this.toggleSetting('showSkins'));
+            runBinding(keys.toggle?.autoRespawn, () => this.toggleSetting('autoRespawn'));
+            runBinding(keys.toggle?.party, () => {
                 const show = !unwrapSettingScalar(this.app.settingsStore.get('settings.showPartyPanel'));
                 this.app.settingsStore.set('settings.showPartyPanel', show);
-            }
-            if (this.matches(event, keys.toggle?.hud)) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.toggleHud();
-            }
-            if (this.matches(event, keys.respawn)) {
-                if (event.key === 'Dead') event.preventDefault();
-                this.fastRespawn();
-            }
+            });
+            runBinding(keys.toggle?.hud, () => this.toggleHud());
+            runBinding(keys.respawn, () => this.fastRespawn());
         }
         /** @param {KeyboardEvent} event */
         handleKeyUp(event) {
@@ -15063,17 +13747,18 @@
             if (this.app.inputOwnership?.owns('mouseButtons', event.button)) return;
             const action = this.mouseBinding(event.button);
             if (!action) return;
-            if (event.isTrusted && action !== 'ping') this.app.keybindUsage.record(action, `mouse:${event.button}`, 'mouse');
             if (event.button !== 0) event.preventDefault();
-            if (action === 'fastfeed') {
-                this.startPointerFeed(event.button);
-            } else if (action === 'split') this.split(1);
-            else if (action === 'split2') this.split(2);
-            else if (action === 'split3') this.split(3);
-            else if (action === 'split4') this.split(4);
-            else if (action === 'freeze') this.toggleLock('horizontal');
-            else if (action === 'dTrick') this.trickSplit(2);
-            else if (action === 'sTrick') this.trickSplit(4);
+            const mouseActions = {
+                fastfeed: () => this.startPointerFeed(event.button),
+                split: () => this.split(1),
+                split2: () => this.split(2),
+                split3: () => this.split(3),
+                split4: () => this.split(4),
+                freeze: () => this.toggleLock('horizontal'),
+                dTrick: () => this.trickSplit(2),
+                sTrick: () => this.trickSplit(4),
+            };
+            mouseActions[action]?.();
         }
         /** @param {MouseEvent} event */
         handleMouseUp(event) {
@@ -15293,15 +13978,13 @@
             }
             this.syncSigModHud(next);
         }
+        setHudElementVisible(element, visible, className = '') {
+            if (!(element instanceof HTMLElement)) return;
+            if (className) element.classList.add(className);
+            if (!visible) element.style.setProperty('display', 'none', 'important');
+            else element.style.removeProperty('display');
+        }
         syncSigFixHud(visible) {
-            const sfLeaderboard = document.getElementById('sf-leaderboard');
-            if (sfLeaderboard instanceof HTMLElement) {
-                if (!visible) {
-                    sfLeaderboard.style.setProperty('display', 'none', 'important');
-                } else {
-                    sfLeaderboard.style.removeProperty('display');
-                }
-            }
             const sfStats =
                 document.querySelector('div[style*="white-space: pre"]')?.parentElement ||
                 [...document.querySelectorAll('div')].find(
@@ -15311,63 +13994,20 @@
                         el.style?.top === '10px' &&
                         el.style?.width === '400px'
                 );
-            if (sfStats instanceof HTMLElement) {
-                sfStats.classList.add('sf-stats-container');
-                if (!visible) {
-                    sfStats.style.setProperty('display', 'none', 'important');
-                } else {
-                    sfStats.style.removeProperty('display');
-                }
-            }
             const sfMinimap =
                 window.sigfix?.ui?.minimap?.canvas ||
                 [...document.querySelectorAll('canvas')].find(
                     (c) => c.style?.position === 'fixed' && c.style?.bottom === '0px' && c.style?.right === '0px' && c.id !== 'sf-canvas'
                 );
-            if (sfMinimap instanceof HTMLElement) {
-                sfMinimap.classList.add('sf-minimap-canvas');
-                if (!visible) {
-                    sfMinimap.style.setProperty('display', 'none', 'important');
-                } else {
-                    sfMinimap.style.removeProperty('display');
-                }
-            }
-            const sfLinesplit = document.querySelector('div[style*="bottom: 10px"][style*="left: 50vw"]');
-            if (sfLinesplit instanceof HTMLElement) {
-                sfLinesplit.classList.add('sf-linesplit');
-                if (!visible) {
-                    sfLinesplit.style.setProperty('display', 'none', 'important');
-                } else {
-                    sfLinesplit.style.removeProperty('display');
-                }
-            }
-            const sfPerftab = document.querySelector('div[style*="top: 10px"][style*="left: 50vw"]');
-            if (sfPerftab instanceof HTMLElement) {
-                sfPerftab.classList.add('sf-perftab');
-                if (!visible) {
-                    sfPerftab.style.setProperty('display', 'none', 'important');
-                } else {
-                    sfPerftab.style.removeProperty('display');
-                }
-            }
-            const chatBlock = document.getElementById('chat_block');
-            if (chatBlock instanceof HTMLElement) {
-                if (!visible) {
-                    chatBlock.style.setProperty('display', 'none', 'important');
-                } else {
-                    chatBlock.style.removeProperty('display');
-                }
-            }
+            this.setHudElementVisible(document.getElementById('sf-leaderboard'), visible);
+            this.setHudElementVisible(sfStats, visible, 'sf-stats-container');
+            this.setHudElementVisible(sfMinimap, visible, 'sf-minimap-canvas');
+            this.setHudElementVisible(document.querySelector('div[style*="bottom: 10px"][style*="left: 50vw"]'), visible, 'sf-linesplit');
+            this.setHudElementVisible(document.querySelector('div[style*="top: 10px"][style*="left: 50vw"]'), visible, 'sf-perftab');
+            this.setHudElementVisible(document.getElementById('chat_block'), visible);
         }
         syncSigmallyHud(visible) {
-            const chatBlock = document.getElementById('chat_block');
-            if (chatBlock instanceof HTMLElement) {
-                if (!visible) {
-                    chatBlock.style.setProperty('display', 'none', 'important');
-                } else {
-                    chatBlock.style.removeProperty('display');
-                }
-            }
+            this.setHudElementVisible(document.getElementById('chat_block'), visible);
         }
         syncSigModHud(visible) {
             const party = this.app.features.get('party');
@@ -15591,6 +14231,13 @@
             }
             return null;
         }
+        recordElapsedLeaderboard(field, key, now) {
+            if (this[field] === null) return;
+            this.app.features.get('matchStatistics')?.recordLeaderboardTime({
+                [key]: Math.floor((now - this[field]) / 1e3),
+            });
+            this[field] = null;
+        }
         sampleSigFixDom(now) {
             const matchStatistics = this.app.features.get('matchStatistics');
             if (!matchStatistics || matchStatistics.matchStarted === null) return;
@@ -15602,19 +14249,9 @@
                         inTop10: position <= 10,
                     });
                     if (position <= 10 && this.domTop10Start === null) this.domTop10Start = now;
-                    else if (position > 10 && this.domTop10Start !== null) {
-                        matchStatistics.recordLeaderboardTime({
-                            top10: Math.floor((now - this.domTop10Start) / 1e3),
-                        });
-                        this.domTop10Start = null;
-                    }
+                    else if (position > 10) this.recordElapsedLeaderboard('domTop10Start', 'top10', now);
                     if (position === 1 && this.domFirstStart === null) this.domFirstStart = now;
-                    else if (position !== 1 && this.domFirstStart !== null) {
-                        matchStatistics.recordLeaderboardTime({
-                            first: Math.floor((now - this.domFirstStart) / 1e3),
-                        });
-                        this.domFirstStart = null;
-                    }
+                    else if (position !== 1) this.recordElapsedLeaderboard('domFirstStart', 'first', now);
                 }
             }
             if (now - this.lastStatsEventAt >= 2e3) {
@@ -15624,17 +14261,8 @@
         }
         flushDomLeaderboardTimes() {
             const now = Date.now();
-            const matchStatistics = this.app.features.get('matchStatistics');
-            if (matchStatistics && this.domTop10Start !== null)
-                matchStatistics.recordLeaderboardTime({
-                    top10: Math.floor((now - this.domTop10Start) / 1e3),
-                });
-            if (matchStatistics && this.domFirstStart !== null)
-                matchStatistics.recordLeaderboardTime({
-                    first: Math.floor((now - this.domFirstStart) / 1e3),
-                });
-            this.domTop10Start = null;
-            this.domFirstStart = null;
+            this.recordElapsedLeaderboard('domTop10Start', 'top10', now);
+            this.recordElapsedLeaderboard('domFirstStart', 'first', now);
         }
         createStatsOverlay() {
             const settings = this.app.settings.settings;
@@ -16087,19 +14715,15 @@
                 event.preventDefault();
                 this.setEditing(false);
             });
-            this.resources.listen(this.dialog, 'keydown', (event) => {
+            const closeOnEscape = (event) => {
                 if (event.key !== 'Escape') return;
                 event.preventDefault();
                 event.stopPropagation();
                 this.setEditing(false);
-            });
+            };
+            this.resources.listen(this.dialog, 'keydown', closeOnEscape);
             this.resources.listen(this.search, 'input', () => this.renderPicker());
-            this.resources.listen(this.search, 'keydown', (event) => {
-                if (event.key !== 'Escape') return;
-                event.preventDefault();
-                event.stopPropagation();
-                this.setEditing(false);
-            });
+            this.resources.listen(this.search, 'keydown', closeOnEscape);
             this.resources.listen(this.root, 'sigmod:settingchange', () => this.syncMirrors());
             this.resources.listen(document, 'sigmod:languagechange', () => this.syncLocalizedView());
             this.resources.listen(this.root, 'sigmod:tabchange', (event) => {
@@ -17228,8 +15852,6 @@
                 return;
             }
             if (this.isPingInput(event) && !this.wheelOpen) {
-                const binding = unwrapSettingScalar(this.app.settings?.macros?.keys?.ping);
-                this.app.keybindUsage.record('macros.keys.ping', binding);
                 event.preventDefault();
                 this.openWheel({ type: 'key', code: event.code });
                 this.wheelCancelled = false;
@@ -17263,7 +15885,6 @@
                 }
             }
             if (this.isPingInput(event) && !this.wheelOpen) {
-                this.app.keybindUsage.record('ping', `mouse:${event.button}`, 'mouse');
                 event.preventDefault();
                 this.openWheel({ type: 'mouse', button: event.button });
                 this.wheelCancelled = false;
@@ -17320,53 +15941,35 @@
             this.wheelElement.style.left = `${this.wheelCenter.x}px`;
             this.wheelElement.style.top = `${this.wheelCenter.y}px`;
             this.wheelSlices = [];
-            const outerTypes = [
+            const wheelTypes = [
                 { id: 'danger', name: 'Danger', icon: 'warning', color: '#ff3b3b', angle: -90 },
                 { id: 'attack', name: 'Attack', icon: 'sword', color: '#ffa500', angle: 0 },
                 { id: 'virus', name: 'Shoot Virus', icon: 'crosshair', color: '#4CAF50', angle: 90 },
                 { id: 'defend', name: 'Defend', icon: 'shield', color: '#2196F3', angle: 180 },
+                { id: 'default', name: 'Ping', icon: 'mapPin', color: '#f1c40f', angle: 0, center: true },
             ];
-            outerTypes.forEach((type) => {
+            wheelTypes.forEach((type) => {
                 const slice = createElement('div', {
-                    className: 'ping-wheel-slice',
+                    className: type.center ? 'ping-wheel-slice center-slice' : 'ping-wheel-slice',
                     attributes: { 'data-id': type.id },
                 });
                 const rad = (type.angle * Math.PI) / 180;
-                const dist = 60;
-                slice.style.setProperty('--tx', `${Math.cos(rad) * dist}px`);
-                slice.style.setProperty('--ty', `${Math.sin(rad) * dist}px`);
+                const tx = type.center ? 0 : Math.cos(rad) * 60;
+                const ty = type.center ? 0 : Math.sin(rad) * 60;
+                slice.style.setProperty('--tx', `${tx}px`);
+                slice.style.setProperty('--ty', `${ty}px`);
                 slice.style.setProperty('--ping-color', type.color || '#fff');
-                slice.style.transform = `translate(var(--tx), var(--ty))`;
+                slice.style.transform = type.center ? 'translate(0px, 0px)' : `translate(var(--tx), var(--ty))`;
                 const iconEl = createElement('div', {
                     className: 'ping-wheel-icon',
                     icon: type.icon,
                 });
                 iconEl.style.color = type.color;
-                const translatedName = this.app.i18n?.message(type.name) ?? type.name;
-                const label = createElement('span', { text: translatedName });
+                const label = createElement('span', { text: this.app.i18n?.message(type.name) ?? type.name });
                 slice.append(iconEl, label);
                 this.wheelElement.append(slice);
                 this.wheelSlices.push({ element: slice, id: type.id, angle: type.angle });
             });
-            const centerType = { id: 'default', name: 'Ping', icon: 'mapPin', color: '#f1c40f' };
-            const centerSlice = createElement('div', {
-                className: 'ping-wheel-slice center-slice',
-                attributes: { 'data-id': 'default' },
-            });
-            centerSlice.style.setProperty('--tx', '0px');
-            centerSlice.style.setProperty('--ty', '0px');
-            centerSlice.style.setProperty('--ping-color', centerType.color);
-            centerSlice.style.transform = 'translate(0px, 0px)';
-            const centerIconEl = createElement('div', {
-                className: 'ping-wheel-icon',
-                icon: centerType.icon,
-            });
-            centerIconEl.style.color = centerType.color;
-            const centerTranslatedName = this.app.i18n?.message(centerType.name) ?? centerType.name;
-            const centerLabel = createElement('span', { text: centerTranslatedName });
-            centerSlice.append(centerIconEl, centerLabel);
-            this.wheelElement.append(centerSlice);
-            this.wheelSlices.push({ element: centerSlice, id: 'default', angle: 0 });
             document.body.append(this.wheelElement);
             this.updateWheelHover();
         }
@@ -17683,6 +16286,19 @@
             const source = String(value ?? '');
             return safeHttpUrl(source, true) ?? (/^data:image\/(?:png|jpe?g|gif|webp);/i.test(source) ? source : '');
         }
+        createModalShell(titleText) {
+            const body = createElement('div', { className: 'signIn-wrapper' });
+            const header = createElement('div', { className: 'signIn-header' });
+            const closeWrap = createElement('div', { className: 'centerXY sigmod-modal-close-wrap' });
+            const close = createElement('button', {
+                className: 'modButton-black',
+                attributes: { type: 'button', 'aria-label': 'Close' },
+            });
+            close.innerHTML = icon('close', 20);
+            closeWrap.append(close);
+            header.append(createElement('span', { text: titleText }), closeWrap);
+            return { body, header, close };
+        }
         /** Display a public profile returned by /profile/:id. */
         async showProfile(id) {
             if (!id) return;
@@ -17690,27 +16306,9 @@
                 const payload = await this.request(`/profile/${encodeURIComponent(String(id))}`);
                 if (!payload?.success || !isObject(payload.user)) throw new Error(String(payload?.message ?? 'Profile not found.'));
                 const user = payload.user;
-                const body = createElement('div', {
-                    className: 'signIn-wrapper',
-                });
-                const header = createElement('div', {
-                    className: 'signIn-header',
-                });
-                header.append(
-                    createElement('span', {
-                        text: this.message('Profile of {name}', { name: String(user.username ?? 'user') }),
-                    })
+                const { body, header, close } = this.createModalShell(
+                    this.message('Profile of {name}', { name: String(user.username ?? 'user') })
                 );
-                const closeWrap = createElement('div', {
-                    className: 'centerXY sigmod-modal-close-wrap',
-                });
-                const close = createElement('button', {
-                    className: 'modButton-black',
-                    attributes: { type: 'button', 'aria-label': 'Close' },
-                });
-                close.innerHTML = icon('close', 20);
-                closeWrap.append(close);
-                header.append(closeWrap);
                 const content = createElement('div', {
                     className: 'signIn-body sigmod-profile-body',
                 });
@@ -17798,19 +16396,7 @@
                 this.modal?.alert('Sign in before editing a profile.', 'info');
                 return;
             }
-            const body = createElement('div', { className: 'signIn-wrapper' });
-            const header = createElement('div', { className: 'signIn-header' });
-            header.append(createElement('span', { text: 'Edit mod profile' }));
-            const closeWrap = createElement('div', {
-                className: 'centerXY sigmod-modal-close-wrap',
-            });
-            const close = createElement('button', {
-                className: 'modButton-black',
-                attributes: { type: 'button', 'aria-label': 'Close' },
-            });
-            close.innerHTML = icon('close', 20);
-            closeWrap.append(close);
-            header.append(closeWrap);
+            const { body, header, close } = this.createModalShell('Edit mod profile');
             const form = createElement('form', {
                 className: 'signIn-body sigmod-profile-edit-form',
             });
@@ -17922,30 +16508,25 @@
             scope?.listen(bio, 'input', () => {
                 count.textContent = `${bio.value.length}/250`;
             });
+            const updateAvatar = async (path, init, fallbackMessage) => {
+                const payload = await this.request(path, init);
+                if (!payload?.success || !isObject(payload.user)) throw new Error(String(payload?.message ?? fallbackMessage));
+                this.applyAccount(payload.user);
+                avatar.src = this.safeImageUrl(payload.user.imageURL);
+            };
             scope?.listen(upload, 'change', async () => {
                 const file = upload.files?.[0];
                 if (!file) return;
                 const formData = new FormData();
                 formData.append('image', file);
-                await this.runEditorAction(errorText, async () => {
-                    const payload = await this.request('/me/upload', {
-                        method: 'POST',
-                        body: formData,
-                    });
-                    if (!payload?.success || !isObject(payload.user)) throw new Error(String(payload?.message ?? 'Avatar upload failed.'));
-                    this.applyAccount(payload.user);
-                    avatar.src = this.safeImageUrl(payload.user.imageURL);
-                });
+                await this.runEditorAction(errorText, () =>
+                    updateAvatar('/me/upload', { method: 'POST', body: formData }, 'Avatar upload failed.')
+                );
             });
             scope?.listen(remove, 'click', async () => {
                 const confirmMsg = this.app.i18n?.message('Remove your profile picture?') ?? 'Remove your profile picture?';
                 if (!confirm(confirmMsg)) return;
-                await this.runEditorAction(errorText, async () => {
-                    const payload = await this.request('/me/remove', { method: 'DELETE' });
-                    if (!payload?.success || !isObject(payload.user)) throw new Error(String(payload?.message ?? 'Avatar removal failed.'));
-                    this.applyAccount(payload.user);
-                    avatar.src = this.safeImageUrl(payload.user.imageURL);
-                });
+                await this.runEditorAction(errorText, () => updateAvatar('/me/remove', { method: 'DELETE' }, 'Avatar removal failed.'));
             });
             scope?.listen(form, 'submit', async (event) => {
                 event.preventDefault();
@@ -17992,23 +16573,7 @@
         }
         /** Render and submit the legacy username/password account flow. */
         openAccountDialog(login) {
-            const body = createElement('div', { className: 'signIn-wrapper' });
-            const header = createElement('div', { className: 'signIn-header' });
-            header.append(
-                createElement('span', {
-                    text: login ? 'Login' : 'Create an account',
-                })
-            );
-            const closeWrap = createElement('div', {
-                className: 'centerXY sigmod-modal-close-wrap',
-            });
-            const close = createElement('button', {
-                className: 'modButton-black',
-                attributes: { type: 'button', 'aria-label': 'Close' },
-            });
-            close.innerHTML = icon('close', 20);
-            closeWrap.append(close);
-            header.append(closeWrap);
+            const { body, header, close } = this.createModalShell(login ? 'Login' : 'Create an account');
             const form = createElement('form', { className: 'signIn-body' });
             const username = createElement('input', {
                 className: 'form-control',
@@ -18125,6 +16690,9 @@
                 event.preventDefault();
                 status.replaceChildren();
                 submit.disabled = true;
+                const appendErrors = (items) => {
+                    for (const item of items) status.append(createElement('p', { text: item?.message ?? item }));
+                };
                 try {
                     const accountData = {
                         username: username.value,
@@ -18138,19 +16706,9 @@
                         body: JSON.stringify(accountData),
                     });
                     if (!payload?.success || !isObject(payload.user)) {
-                        const errors = Array.isArray(payload?.errors)
-                            ? payload.errors
-                            : [
-                                  {
-                                      message: payload?.message ?? 'Sign-in failed.',
-                                  },
-                              ];
-                        for (const error of errors)
-                            status.append(
-                                createElement('p', {
-                                    text: error?.message ?? error,
-                                })
-                            );
+                        appendErrors(
+                            Array.isArray(payload?.errors) ? payload.errors : [{ message: payload?.message ?? 'Sign-in failed.' }]
+                        );
                         return;
                     }
                     this.storeTokens(payload);
@@ -18159,14 +16717,8 @@
                     this.modal.close('mod-account');
                 } catch (error) {
                     const errors = Array.isArray(error?.payload?.errors) ? error.payload.errors : null;
-                    if (errors?.length) {
-                        for (const item of errors)
-                            status.append(
-                                createElement('p', {
-                                    text: item?.message ?? item,
-                                })
-                            );
-                    } else status.textContent = this.message(error.message || 'Sign-in failed.');
+                    if (errors?.length) appendErrors(errors);
+                    else status.textContent = this.message(error.message || 'Sign-in failed.');
                 } finally {
                     submit.disabled = false;
                 }
@@ -18383,11 +16935,7 @@
             return total;
         }
         updateUnreadBadge() {
-            const badge = this.container?.querySelector('[data-friends-unread-badge]');
-            if (!(badge instanceof HTMLElement)) return;
-            const total = this.totalUnread();
-            badge.hidden = total <= 0;
-            badge.textContent = total > 99 ? '99+' : String(total);
+            this.controller.updateTabBadge('[data-friends-unread-badge]', this.totalUnread());
         }
         rememberMessage(id, message, unread = false) {
             if (!id) return;
@@ -18797,20 +17345,14 @@
                 return;
             }
             const view = target.getAttribute('data-friends-view');
-            if (view === 'friends') {
-                await this.openFriends();
-                return;
-            }
-            if (view === 'users') {
-                await this.openAllUsers();
-                return;
-            }
-            if (view === 'requests') {
-                await this.openRequests();
-                return;
-            }
-            if (view === 'settings') {
-                this.openSettings();
+            const viewHandlers = {
+                friends: () => this.openFriends(),
+                users: () => this.openAllUsers(),
+                requests: () => this.openRequests(),
+                settings: () => this.openSettings(),
+            };
+            if (view && viewHandlers[view]) {
+                await viewHandlers[view]();
                 return;
             }
             const action = target.getAttribute('data-friend-action');
@@ -19553,12 +18095,15 @@
         updateUnreadBadge() {
             return this.chatView.updateUnreadBadge();
         }
-        updateRequestBadge() {
-            const badge = this.container?.querySelector('[data-friends-request-badge]');
+        updateTabBadge(selector, count) {
+            const badge = this.container?.querySelector(selector);
             if (!(badge instanceof HTMLElement)) return;
-            const total = Math.max(0, Number(this.requestCount) || 0);
+            const total = Math.max(0, Number(count) || 0);
             badge.hidden = total <= 0;
             badge.textContent = total > 99 ? '99+' : String(total);
+        }
+        updateRequestBadge() {
+            this.updateTabBadge('[data-friends-request-badge]', this.requestCount);
         }
         async refreshRequestBadge() {
             if (!this.profileController?.profile) return;
@@ -19854,11 +18399,14 @@
             this.resources.listen(this.container, 'click', (event) => this.handleClick(event));
             void this.load();
         }
+        async fetchJson(path) {
+            const response = await fetch(`${ENDPOINTS.app}${path}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return response.json();
+        }
         async load() {
             try {
-                const response = await fetch(`${ENDPOINTS.app}/announcements`);
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                const payload = await response.json();
+                const payload = await this.fetchJson('/announcements');
                 const announcements = Array.isArray(payload.data) ? payload.data : [];
                 announcements.sort(
                     (a, b) =>
@@ -19926,9 +18474,7 @@
             const id = target?.dataset.announcementId;
             if (!id) return;
             try {
-                const response = await fetch(`${ENDPOINTS.app}/announcement/${encodeURIComponent(id)}`);
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                const payload = await response.json();
+                const payload = await this.fetchJson(`/announcement/${encodeURIComponent(id)}`);
                 const announcement = payload.data ?? payload;
                 this.openAnnouncementTab(announcement);
             } catch (error) {
@@ -20219,13 +18765,32 @@
                 this.massChart.update('none');
             }
         }
-        createHomeChart(Chart, canvas) {
-            if (this.homeChart) {
+        destroyChart(key) {
+            if (this[key]) {
                 try {
-                    this.homeChart.destroy();
+                    this[key].destroy();
                 } catch {}
-                this.homeChart = null;
+                this[key] = null;
             }
+        }
+        buildChartOptions({ animation = false, interaction = void 0, scales, tooltipCallbacks }) {
+            return {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation,
+                ...(interaction ? { interaction } : {}),
+                scales,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        displayColors: false,
+                        callbacks: tooltipCallbacks,
+                    },
+                },
+            };
+        }
+        createHomeChart(Chart, canvas) {
+            this.destroyChart('homeChart');
             const context = canvas.getContext('2d');
             const gradient = context?.createLinearGradient(0, 0, canvas.width, 0);
             gradient?.addColorStop(0, 'rgba(104, 113, 241, .2)');
@@ -20247,39 +18812,21 @@
                         },
                     ],
                 },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    animation: false,
+                options: this.buildChartOptions({
                     interaction: { intersect: false, mode: 'index' },
                     scales: {
                         x: { display: false },
-                        y: {
-                            display: false,
-                            beginAtZero: true,
-                            grace: '15%',
-                        },
+                        y: { display: false, beginAtZero: true, grace: '15%' },
                     },
-                    plugins: {
-                        legend: { display: false },
-                        tooltip: {
-                            displayColors: false,
-                            callbacks: {
-                                title: () => '',
-                                label: (context2) => formatDuration((context2.raw || 0) * 60),
-                            },
-                        },
+                    tooltipCallbacks: {
+                        title: () => '',
+                        label: (context2) => formatDuration((context2.raw || 0) * 60),
                     },
-                },
+                }),
             });
         }
         createTimeChart(Chart, canvas) {
-            if (this.timeChart) {
-                try {
-                    this.timeChart.destroy();
-                } catch {}
-                this.timeChart = null;
-            }
+            this.destroyChart('timeChart');
             this.timeChart = new Chart(canvas, {
                 type: 'line',
                 data: {
@@ -20299,19 +18846,14 @@
                         },
                     ],
                 },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
+                options: this.buildChartOptions({
+                    animation: void 0,
                     interaction: { intersect: false, mode: 'index' },
                     scales: {
                         x: {
                             grid: { display: false },
                             border: { display: false },
-                            ticks: {
-                                color: '#606060',
-                                font: { size: 9 },
-                                maxTicksLimit: 7,
-                            },
+                            ticks: { color: '#606060', font: { size: 9 }, maxTicksLimit: 7 },
                         },
                         y: {
                             beginAtZero: true,
@@ -20325,26 +18867,14 @@
                             },
                         },
                     },
-                    plugins: {
-                        legend: { display: false },
-                        tooltip: {
-                            displayColors: false,
-                            callbacks: {
-                                label: (context) =>
-                                    this.message('Played {duration}', { duration: formatDuration((context.raw || 0) * 60) }),
-                            },
-                        },
+                    tooltipCallbacks: {
+                        label: (context) => this.message('Played {duration}', { duration: formatDuration((context.raw || 0) * 60) }),
                     },
-                },
+                }),
             });
         }
         createMassChart(Chart, canvas) {
-            if (this.massChart) {
-                try {
-                    this.massChart.destroy();
-                } catch {}
-                this.massChart = null;
-            }
+            this.destroyChart('massChart');
             this.massChart = new Chart(canvas, {
                 type: 'bar',
                 data: {
@@ -20361,16 +18891,9 @@
                         },
                     ],
                 },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    animation: false,
+                options: this.buildChartOptions({
                     scales: {
-                        x: {
-                            display: false,
-                            grid: { display: false },
-                            border: { display: false },
-                        },
+                        x: { display: false, grid: { display: false }, border: { display: false } },
                         y: {
                             beginAtZero: true,
                             border: { display: false },
@@ -20383,17 +18906,11 @@
                             },
                         },
                     },
-                    plugins: {
-                        legend: { display: false },
-                        tooltip: {
-                            displayColors: false,
-                            callbacks: {
-                                title: (context) => `Match ${context[0].label}`,
-                                label: (context) => `Peak ${formatNumber(context.raw)}`,
-                            },
-                        },
+                    tooltipCallbacks: {
+                        title: (context) => `Match ${context[0].label}`,
+                        label: (context) => `Peak ${formatNumber(context.raw)}`,
                     },
-                },
+                }),
             });
         }
         renderMatches(history) {
@@ -20470,24 +18987,9 @@
             return formatNumber(value);
         }
         destroyCharts() {
-            if (this.homeChart) {
-                try {
-                    this.homeChart.destroy();
-                } catch {}
-                this.homeChart = null;
-            }
-            if (this.timeChart) {
-                try {
-                    this.timeChart.destroy();
-                } catch {}
-                this.timeChart = null;
-            }
-            if (this.massChart) {
-                try {
-                    this.massChart.destroy();
-                } catch {}
-                this.massChart = null;
-            }
+            this.destroyChart('homeChart');
+            this.destroyChart('timeChart');
+            this.destroyChart('massChart');
             this.chartPromise = null;
         }
         destroy() {
@@ -20558,10 +19060,6 @@
             this.readiness = new DomReadiness(this.resources.child('readiness'));
             this.host = new HostResolver(this.resources.child('host'), this.logger);
             this.backend = new BackendClient(this);
-            this.keybindUsage = new KeybindUsage(this);
-            this.resources.add(() => this.keybindUsage.destroy());
-            this.settingsUsage = new SettingsUsageSync(this);
-            this.resources.add(() => this.settingsUsage.destroy());
             this.remoteContent = new RemoteContentController(this);
             this.resources.add(() => this.remoteContent.destroy());
             this.dependencies = new OptionalDependencyLoader(this.resources.child('dependencies'), this.logger);
@@ -20626,6 +19124,7 @@
                 return;
             }
             try {
+                this.fixTournamentAuth();
                 this.host.start();
                 this.exportCompatibility();
                 this.createFeatureSkeleton();
@@ -20644,7 +19143,6 @@
                 }
                 this.remoteContent.start();
                 this.backend.connect();
-                this.settingsUsage.start();
                 this.starting = false;
                 this.started = true;
                 this.logConsoleInfo();
@@ -20684,6 +19182,29 @@
             console.info('Mounted features', featureStatus);
             console.info('Tip: use window.__sigmodApp.resources.snapshot() to inspect active resources.');
             if (typeof console.groupEnd === 'function') console.groupEnd();
+        }
+        fixTournamentAuth() {
+            if (!location.pathname.includes('tournament')) return;
+            const scope = this.resources.child('tournament-auth');
+            const lists = ['top-winners__list', 'top-users__list'].map((className) => {
+                const existing = document.querySelector(`.${className}`);
+                if (existing) return existing;
+                const placeholder = createElement('div', { className });
+                placeholder.hidden = true;
+                document.body.append(placeholder);
+                scope.add(() => placeholder.remove());
+                return placeholder;
+            });
+            const [winners, users] = lists;
+            const cleanupWhenLoaded = () => {
+                if (winners.children.length >= 10 && users.textContent.length > 0) scope.dispose();
+            };
+            const observer = new MutationObserver(cleanupWhenLoaded);
+            for (const list of lists) {
+                observer.observe(list, { childList: true, subtree: true, characterData: true });
+            }
+            scope.add(() => observer.disconnect());
+            cleanupWhenLoaded();
         }
         async handleDiscordLoginCallback() {
             const params = new URLSearchParams(window.location.search);
@@ -20725,7 +19246,6 @@
             const previous = {
                 sigmod: window.sigmod,
                 gameSettings: window.gameSettings,
-                sendPlay: window.sendPlay,
                 sendChat: window.sendChat,
                 sendMouseMove: window.sendMouseMove,
                 sigModWsHandler: window.sigModWsHandler,
@@ -20865,23 +19385,8 @@
             window.addEventListener('sigmod:register-extension', handleRegisterEvent);
             document.addEventListener('sigmod:register-extension', handleRegisterEvent);
             window.dispatchEvent(new CustomEvent('sigmod:ready', { detail: sigmodFacade }));
-            const sendPlay = (data) => {
-                try {
-                    const payload = typeof data === 'string' ? JSON.parse(data) : data;
-                    return isObject(payload) && (app2.host.adapter?.sendPlay(payload) ?? false);
-                } catch (error) {
-                    app2.logger.warnOnce('compat-send-play', 'Ignoring invalid play data', error);
-                    return false;
-                }
-            };
             const sendChat = (message) => app2.sendChat(message);
             const sendMouseMove = (x, y) => app2.host.adapter?.sendMove(x, y) ?? false;
-            let compatStatsGeneration = 0;
-            const stopCompatStatsPing = () => {
-                for (const [name, child] of app2.resources.children) {
-                    if (name.startsWith('compat-stats-ping-')) child.dispose();
-                }
-            };
             const sigModWsHandler = {
                 get handshake() {
                     return app2.host.adapter?.isReady() ?? false;
@@ -20893,13 +19398,6 @@
                     return app2.host.adapter?.protocol?.opcodes?.incoming ?? new Uint8Array(256);
                 },
                 sendPacket: (packet) => app2.host.adapter?.protocol?.send(packet) ?? false,
-                sendStatsPing: () => app2.host.adapter?.sendStatsPing?.() ?? false,
-                startStatsPing: () => {
-                    stopCompatStatsPing();
-                    const scope = app2.resources.child(`compat-stats-ping-${++compatStatsGeneration}`);
-                    scope.interval(() => app2.host.adapter?.sendStatsPing?.(), TIMING.serverStatsPing);
-                },
-                stopStatsPing: stopCompatStatsPing,
                 clearOwnCells: () => {
                     const protocol = app2.host.adapter?.protocol;
                     const owned = protocol?.owned;
@@ -20909,7 +19407,6 @@
                     return true;
                 },
             };
-            window.sendPlay = sendPlay;
             window.sendChat = sendChat;
             window.sendMouseMove = sendMouseMove;
             window.sigModWsHandler = sigModWsHandler;
@@ -20919,7 +19416,6 @@
                 if (window.sigmodRegisterExtension === registerOtherExtension) delete window.sigmodRegisterExtension;
                 if (window.sigmod === sigmodFacade) window.sigmod = previous.sigmod;
                 if (window.gameSettings === gameSettingsFacade) window.gameSettings = previous.gameSettings;
-                if (window.sendPlay === sendPlay) window.sendPlay = previous.sendPlay;
                 if (window.sendChat === sendChat) window.sendChat = previous.sendChat;
                 if (window.sendMouseMove === sendMouseMove) window.sendMouseMove = previous.sendMouseMove;
                 if (window.sigModWsHandler === sigModWsHandler) window.sigModWsHandler = previous.sigModWsHandler;

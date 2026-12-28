@@ -30,34 +30,16 @@ class MatchHistoryStore {
             partySize: Math.max(1, Math.round(Number(entry.partySize) || 1)),
         };
     }
-    legacyId(entry) {
-        return `legacy:${entry.at}:${entry.duration}:${entry.highestMass}:${entry.kills}:${entry.splitKills}:${entry.pelletsEaten}:${entry.splits}`;
-    }
-    legacySignature(entries) {
-        const value = JSON.stringify(entries);
-        let hash = 2166136261;
-        for (let index = 0; index < value.length; index += 1) {
-            hash ^= value.charCodeAt(index);
-            hash = Math.imul(hash, 16777619);
-        }
-        return `${entries.length}:${(hash >>> 0).toString(36)}`;
-    }
     ready() {
         if (this.databasePromise) return this.databasePromise;
         this.databasePromise = this.openDatabase()
             .then(async (database) => {
                 this.database = database;
-                const legacyChanged = await this.migrateLegacy(database);
-                if (legacyChanged) await this.rebuildSummary(database);
-                else await this.ensureSummary(database);
+                await this.ensureSummary(database);
                 return database;
             })
             .catch((error) => {
-                this.logger?.warnOnce(
-                    'statistics-database',
-                    'IndexedDB statistics are unavailable; using the legacy local fallback',
-                    error
-                );
+                this.logger?.warnOnce('statistics-database', 'IndexedDB statistics are unavailable', error);
                 return null;
             });
         return this.databasePromise;
@@ -92,52 +74,11 @@ class MatchHistoryStore {
             request.addEventListener('blocked', () => reject(new Error('Statistics database upgrade is blocked')), { once: true });
         });
     }
-    readLegacy() {
-        const value = readLocalJson(STORAGE.statsHistory, []);
-        return Array.isArray(value) ? value.map((item) => this.normalize(item)).filter(Boolean) : [];
-    }
-    async migrateLegacy(database) {
-        const legacy = this.readLegacy();
-        if (!legacy.length) return false;
-        const signature = this.legacySignature(legacy);
-        return new Promise((resolve, reject) => {
-            const transaction = database.transaction([STORAGE.statsMatchStore, STORAGE.statsMetaStore], 'readwrite');
-            const store = transaction.objectStore(STORAGE.statsMatchStore);
-            const meta = transaction.objectStore(STORAGE.statsMetaStore);
-            let changed = false;
-            const marker = meta.get('legacy-migration');
-            marker.addEventListener('success', () => {
-                if (marker.result?.value === signature) return;
-                for (const entry of legacy) {
-                    const id = this.legacyId(entry);
-                    const request = store.getKey(id);
-                    request.addEventListener('success', () => {
-                        if (request.result !== undefined) return;
-                        changed = true;
-                        store.put({ ...entry, id });
-                    });
-                }
-                meta.put({
-                    key: 'legacy-migration',
-                    value: signature,
-                });
-            });
-            transaction.addEventListener('complete', () => resolve(changed), {
-                once: true,
-            });
-            transaction.addEventListener('abort', () => reject(transaction.error ?? new Error('Legacy statistics migration was aborted')), {
-                once: true,
-            });
-            transaction.addEventListener('error', () => reject(transaction.error ?? new Error('Unable to migrate legacy statistics')), {
-                once: true,
-            });
-        });
-    }
     async add(entry) {
         const normalized = this.normalize(entry);
         if (!normalized) return false;
         const database = await this.ready();
-        if (!database) return this.addLegacyFallback(normalized);
+        if (!database) return false;
         try {
             let nextSummary = null;
             await new Promise((resolve, reject) => {
@@ -172,22 +113,9 @@ class MatchHistoryStore {
             }
             return true;
         } catch (error) {
-            this.logger?.warnOnce(
-                'statistics-save-match',
-                'Unable to save match history to IndexedDB; using the legacy local fallback',
-                error
-            );
-            return this.addLegacyFallback(normalized);
-        }
-    }
-    addLegacyFallback(entry) {
-        const history = this.readLegacy();
-        history.push(entry);
-        if (!writeLocalJson(STORAGE.statsHistory, history.slice(-240))) {
-            this.logger?.warnOnce('statistics-legacy-fallback', 'Unable to save local match history');
+            this.logger?.warnOnce('statistics-save-match', 'Unable to save match history to IndexedDB', error);
             return false;
         }
-        return true;
     }
     async getRecent(limit = 120) {
         const safeLimit = Math.max(1, Math.min(500, Math.round(Number(limit) || 120)));
@@ -195,7 +123,7 @@ class MatchHistoryStore {
             return this.recentCache.slice(-safeLimit);
         }
         const database = await this.ready();
-        if (!database) return this.readLegacy().slice(-safeLimit);
+        if (!database) return [];
         if (this.recentCache && (safeLimit <= this.recentCache.length || this.recentCacheComplete)) {
             return this.recentCache.slice(-safeLimit);
         }
@@ -223,13 +151,13 @@ class MatchHistoryStore {
             });
         }).catch((error) => {
             this.logger?.warnOnce('statistics-read-recent', 'Unable to read recent match history', error);
-            return this.readLegacy().slice(-safeLimit);
+            return [];
         });
     }
     async getSummary() {
         if (this.summaryCache) return { ...this.summaryCache };
         const database = await this.ready();
-        if (!database) return this.summarize(this.readLegacy());
+        if (!database) return this.emptySummary();
         if (this.summaryCache) return { ...this.summaryCache };
         try {
             const value = await new Promise((resolve, reject) => {
@@ -247,7 +175,7 @@ class MatchHistoryStore {
             return await this.rebuildSummary(database);
         } catch (error) {
             this.logger?.warnOnce('statistics-summary', 'Unable to read statistics summary', error);
-            return this.summarize(this.readLegacy());
+            return this.emptySummary();
         }
     }
     normalizeSummary(value) {
@@ -333,11 +261,6 @@ class MatchHistoryStore {
             summary.pingTotal += item.averagePing;
             summary.pingCount += 1;
         }
-        return summary;
-    }
-    summarize(items) {
-        const summary = this.emptySummary();
-        for (const item of items) this.accumulate(summary, item);
         return summary;
     }
     close() {
@@ -634,9 +557,11 @@ class Localization {
         return 'en';
     }
     initialize() {
-        void this.load('en', { refresh: true }).then(() => {
-            if (this.locale === 'en') this.apply();
-        }).catch(() => {});
+        void this.load('en', { refresh: true })
+            .then(() => {
+                if (this.locale === 'en') this.apply();
+            })
+            .catch(() => {});
         const stored = this.readPreference();
         if (stored) {
             if (stored !== 'en') void this.setLanguage(stored, { persist: false });
@@ -664,16 +589,24 @@ class Localization {
                     const timeout = window.setTimeout(() => controller.abort(), 4_000);
                     try {
                         const response = await fetch(url, {
-                            cache: 'no-cache', credentials: 'omit', referrerPolicy: 'no-referrer', signal: controller.signal,
+                            cache: 'no-cache',
+                            credentials: 'omit',
+                            referrerPolicy: 'no-referrer',
+                            signal: controller.signal,
                         });
                         if (!response.ok) continue;
                         const payload = await response.json();
                         if (!isObject(payload) || payload.locale !== locale || !isObject(payload.messages)) continue;
-                        const messages = Object.fromEntries(Object.entries(payload.messages).filter(([, value]) => typeof value === 'string'));
+                        const messages = Object.fromEntries(
+                            Object.entries(payload.messages).filter(([, value]) => typeof value === 'string')
+                        );
                         this.messages.set(locale, messages);
                         return messages;
-                    } catch { /* Try the shipped catalogue when an older backend is unavailable. */ }
-                    finally { window.clearTimeout(timeout); }
+                    } catch {
+                        /* Try the shipped catalogue when an older backend is unavailable. */
+                    } finally {
+                        window.clearTimeout(timeout);
+                    }
                 }
                 throw new Error('Language pack unavailable');
             } finally {
@@ -821,13 +754,8 @@ class SettingsStore {
     }
     load() {
         let source;
-        let imported = false;
         try {
             source = this.storage.getItem(this.key);
-            if (!source) {
-                source = this.storage.getItem(STORAGE.legacySettings);
-                imported = Boolean(source);
-            }
         } catch (error) {
             this.logger.warn('Unable to read settings; defaults were loaded', error);
             return this.value;
@@ -854,98 +782,13 @@ class SettingsStore {
             return this.value;
         }
         if (sourceVersion < BUILD.settingsVersion) this.backup(source, `v${sourceVersion}`);
-        const migrated = this.migrate(parsed, sourceVersion);
-        const merged = mergeKnown(this.defaults, migrated);
+        const merged = mergeKnown(this.defaults, parsed);
         this.value = this.normalize(merged);
         this.savedKeys = extractKeybindsFromSettings(this.value);
-        if ((imported || JSON.stringify(this.value) !== source) && !this.flush()) return this.value;
-        this.restoreLegacy();
+        if (JSON.stringify(this.value) !== source) this.flush();
         return this.value;
     }
-    restoreLegacy() {
-        try {
-            const source = this.storage.getItem(STORAGE.legacySettings);
-            if (!source) return;
-            const parsed = JSON.parse(source);
-            const version = Number(parsed?.storageVersion);
-            if (!isObject(parsed) || version <= 1 || version > BUILD.settingsVersion || !Number.isFinite(version)) return;
-            let restored;
-            const backups = Array.from({ length: this.storage.length }, (_, index) => this.storage.key(index))
-                .filter((key) => key?.startsWith(`${STORAGE.settingsBackupPrefix}-v1-`))
-                .sort()
-                .reverse();
-            for (const key of backups) {
-                try {
-                    const raw = this.storage.getItem(key);
-                    const value = JSON.parse(raw);
-                    if (
-                        value?.storageVersion === 1 &&
-                        ['macros', 'game', 'themes', 'settings', 'chat', 'modAccount'].every((path) => isObject(value[path]))
-                    ) {
-                        restored = raw;
-                        break;
-                    }
-                } catch {}
-            }
-            if (!restored) {
-                const value = this.normalize(mergeKnown(this.defaults, this.migrate(parsed, version)));
-                const bindings = value.macros.mouse.bindings;
-                value.macros.mouse = {
-                    left: bindings.find((binding) => binding.button === 0)?.action ?? null,
-                    right: bindings.find((binding) => binding.button === 2)?.action ?? null,
-                };
-                value.macros.keys.saveImage = null;
-                value.settings.analytics = value.analytics;
-                value.storageVersion = 1;
-                restored = JSON.stringify(value);
-            }
-            if (this.backup(source, 'before-storage-migration')) this.storage.setItem(STORAGE.legacySettings, restored);
-        } catch (error) {
-            this.logger.warn('Unable to restore legacy settings', error);
-        }
-    }
-    migrate(input, sourceVersion) {
-        if (!isObject(input)) return clone(this.defaults);
-        const value = clone(input);
-        if (value.themes) delete value.themes.showZigPopup;
-        if (sourceVersion <= 1) {
-            value.analytics ??= value.settings?.analytics;
-            if (value.macros?.feedSpeed !== undefined) {
-                value.macros.feedSpeed = Number(value.macros.feedSpeed);
-            }
-            if (value.macros?.keys?.line?.instantSplit !== undefined) {
-                value.macros.keys.line.instantSplit = Number(value.macros.keys.line.instantSplit);
-            }
-            if (value.settings?.pingDuration !== undefined) {
-                value.settings.pingDuration = Number(value.settings.pingDuration);
-            }
-        }
-        if (isObject(value.macros?.mouse)) {
-            const mouse = value.macros.mouse;
-            const bindings = Array.isArray(mouse.bindings) ? mouse.bindings.filter(isObject) : [];
-            for (const [legacyKey, button] of [
-                ['left', 0],
-                ['right', 2],
-            ]) {
-                if (own(mouse, legacyKey) && !bindings.some((binding) => binding.button === button)) {
-                    bindings.push({ button, action: mouse[legacyKey] });
-                }
-            }
-            value.macros.mouse = { bindings };
-        }
-        if (own(value, 'virusImage') && !value.game?.virusImage) {
-            value.game ??= {};
-            value.game.virusImage = value.virusImage;
-        }
-        if (own(value, 'deathScreenPos') && !value.settings?.deathScreenPos) {
-            value.settings ??= {};
-            value.settings.deathScreenPos = value.deathScreenPos;
-        }
-        value.storageVersion = BUILD.settingsVersion;
-        return value;
-    }
     normalize(value) {
-        value.analytics = value.analytics === 'off' ? 'off' : 'on';
         const normalizeBinding = (rawBinding) => {
             const binding = unwrapSettingScalar(rawBinding);
             if (binding === null || binding === '' || binding === undefined) return null;
@@ -1202,8 +1045,7 @@ class SettingsStore {
         }
         const previous = this.storage.getItem(this.key);
         if (previous) this.backup(previous, 'before-import');
-        const migrated = this.migrate(clone(input), sourceVersion);
-        const merged = mergeKnown(this.defaults, migrated);
+        const merged = mergeKnown(this.defaults, clone(input));
         const next = this.normalize(merged);
         this.savedKeys = extractKeybindsFromSettings(next);
         replaceInPlace(this.value, next);
@@ -1377,7 +1219,13 @@ class InputOwnership extends Emitter {
     ownsKeyEvent(event) {
         if (this.app.host.adapter?.kind !== 'sigfix') return false;
         for (const path of this.supportedKeys) {
-            if (this.owns('keys', path) && keybindMatchesEvent(event, this.app.settingsStore.get(`macros.keys.${path}`))) return true;
+            const binding = unwrapSettingScalar(this.app.settingsStore.get(`macros.keys.${path}`));
+            if (!this.owns('keys', path) || !keybindMatchesEvent(event, binding)) continue;
+            // Explicit claims may implement their own physical/dead-key matching.
+            if ([...this.claims].some((claim) => claim.api === this.app.host.adapter.api && claim.keys.has(path))) return true;
+            // Built-in SigFixes handlers compare event.key directly. Let SigMod handle
+            // normalized dead keys and physical bindings those handlers cannot match.
+            if (typeof event.key === 'string' && event.key.toLowerCase() === binding.toLowerCase()) return true;
         }
         return false;
     }

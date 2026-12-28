@@ -29,18 +29,20 @@ class AuthController extends FeatureController {
         this.resources.add(this.app.backend.on('open', () => this.publishUser()));
         this.resources.listen(document, 'click', (event) => this.handleHourlyClick(event), true);
     }
+    getHourlyHandler(target) {
+        const hourly = typeof target.hourly === 'function' ? target.hourly : Element.prototype.hourly;
+        return typeof hourly === 'function' ? hourly : null;
+    }
     handleHourlyClick(event) {
         const target = event.target instanceof Element ? event.target.closest('#free-chest-button') : null;
-        if (!(target instanceof HTMLElement)) return;
-        const hourly = typeof target.hourly === 'function' ? target.hourly : Element.prototype.hourly;
-        if (typeof hourly !== 'function') return;
+        if (!(target instanceof HTMLElement) || !this.getHourlyHandler(target)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         this.runHourlyWithoutAdblockGuard(target);
     }
     runHourlyWithoutAdblockGuard(button) {
-        const hourly = typeof button.hourly === 'function' ? button.hourly : Element.prototype.hourly;
-        if (typeof hourly !== 'function') return;
+        const hourly = this.getHourlyHandler(button);
+        if (!hourly) return;
         try {
             executeHourlyWithAdGuardBypass(hourly, button, []);
         } catch (error) {
@@ -80,7 +82,6 @@ class AuthController extends FeatureController {
     publishUser() {
         if (!this.app.state.user) return;
         const user = { ...this.app.state.user };
-        delete user.token;
         this.app.backend.send('user', {
             ...user,
             nick: this.app.state.nickname,
@@ -189,11 +190,9 @@ class EmojiPicker {
         document.body.append(panel);
         this.app.i18n?.translateTree(panel);
         this.emojiPanel = panel;
-        this.panel = panel;
         this.resources.add(() => {
             panel.remove();
             if (this.emojiPanel === panel) this.emojiPanel = null;
-            if (this.panel === panel) this.panel = null;
         });
         const refresh = () => this.renderEmojis(search.value, this.emojiCategory);
         this.resources.listen(search, 'input', refresh);
@@ -764,18 +763,15 @@ class ChatController extends FeatureController {
         if (!(panel instanceof HTMLElement)) return;
         this.settingsPanel = panel;
 
-        const locValue = unwrapSettingScalar(this.app.settingsStore.get('macros.keys.location'));
-        const toggleValue = unwrapSettingScalar(this.app.settingsStore.get('macros.keys.toggle.chat'));
-        const locationKey = panel.querySelector('#chat-location-key');
-        if (locationKey instanceof HTMLInputElement) {
-            locationKey.value = menu?.bindingDisplay(locValue) ?? '';
-            locationKey.dataset.bindingValue = typeof locValue === 'string' ? locValue : '';
-        }
-        const toggleKey = panel.querySelector('#chat-toggle-key');
-        if (toggleKey instanceof HTMLInputElement) {
-            toggleKey.value = menu?.bindingDisplay(toggleValue) ?? '';
-            toggleKey.dataset.bindingValue = typeof toggleValue === 'string' ? toggleValue : '';
-        }
+        const bindDisplay = (selector, path) => {
+            const value = unwrapSettingScalar(this.app.settingsStore.get(path));
+            const input = panel.querySelector(selector);
+            if (!(input instanceof HTMLInputElement)) return;
+            input.value = menu?.bindingDisplay(value) ?? '';
+            input.dataset.bindingValue = typeof value === 'string' ? value : '';
+        };
+        bindDisplay('#chat-location-key', 'macros.keys.location');
+        bindDisplay('#chat-toggle-key', 'macros.keys.toggle.chat');
 
         const bindBoolean = (id, path) => {
             const input = panel.querySelector(`#${id}`);
@@ -954,9 +950,11 @@ class ChatController extends FeatureController {
         mainButton?.classList.toggle('active', this.mode === 'main');
         partyButton?.classList.toggle('active', this.mode === 'party');
         const tag = this.root?.querySelector('.tagText');
-        if (tag) tag.textContent = this.mode === 'party' && this.app.settings.settings.tag
-            ? this.message('Tag: {tag}', { tag: this.app.settings.settings.tag })
-            : '';
+        if (tag)
+            tag.textContent =
+                this.mode === 'party' && this.app.settings.settings.tag
+                    ? this.message('Tag: {tag}', { tag: this.app.settings.settings.tag })
+                    : '';
         if (this.mode === 'party') {
             this.addMessage({
                 name: '[SERVER]',
@@ -999,21 +997,22 @@ class ChatController extends FeatureController {
             this.history.unshift(value);
             if (this.history.length > 50) this.history.pop();
         }
-        if (value.toLowerCase() === '/clear' || value.toLowerCase() === '/c') {
+        const lower = value.toLowerCase();
+        if (lower === '/clear' || lower === '/c') {
             this.messages?.replaceChildren();
             this.unreadCount = 0;
             this.updateScrollState();
             return;
         }
-        if (value.toLowerCase() === '/party' || value.toLowerCase() === '/p') {
+        if (lower === '/party' || lower === '/p') {
             this.setMode('party');
             return;
         }
-        if (value.toLowerCase() === '/main' || value.toLowerCase() === '/m') {
+        if (lower === '/main' || lower === '/m') {
             this.setMode('main');
             return;
         }
-        if (value.toLowerCase().startsWith('/p ') || value.toLowerCase().startsWith('/party ')) {
+        if (lower.startsWith('/p ') || lower.startsWith('/party ')) {
             const partyMsg = value.replace(/^\/(?:party|p)\s+/, '').trim();
             if (partyMsg && this.app.settings.settings.tag) {
                 this.app.backend.send('chat-message', { message: partyMsg });
@@ -1149,6 +1148,14 @@ class ChatController extends FeatureController {
         contextMenu.style.top = `${event.pageY - 80}px`;
         document.body.appendChild(contextMenu);
         this.onContext = contextMenu;
+        const disposeContextMenu = () => {
+            contextMenu.remove();
+            this.onContext = null;
+            if (this.contextMenuDisposer) {
+                this.contextMenuDisposer();
+                this.contextMenuDisposer = null;
+            }
+        };
         muteButton.addEventListener('click', () => {
             const confirmMsg =
                 name === 'Spectator'
@@ -1162,22 +1169,10 @@ class ChatController extends FeatureController {
                     if (message.dataset.name === name) message.remove();
                 });
             }
-            contextMenu.remove();
-            this.onContext = null;
-            if (this.contextMenuDisposer) {
-                this.contextMenuDisposer();
-                this.contextMenuDisposer = null;
-            }
+            disposeContextMenu();
         });
         const closeMenu = (e) => {
-            if (!contextMenu.contains(e.target)) {
-                contextMenu.remove();
-                this.onContext = null;
-                if (this.contextMenuDisposer) {
-                    this.contextMenuDisposer();
-                    this.contextMenuDisposer = null;
-                }
-            }
+            if (!contextMenu.contains(e.target)) disposeContextMenu();
         };
         this.resources.timeout(() => {
             document.addEventListener('click', closeMenu);
@@ -1689,10 +1684,7 @@ class PartyController extends FeatureController {
                     this.lastStatusKey = null;
                     this.syncPublishTimers();
                     this.members.clear();
-                    this.rowCache.forEach((row) => row.remove());
-                    this.rowCache.clear();
-                    const container = this.panel?.querySelector('#members_container');
-                    if (container) container.replaceChildren();
+                    this.clearRowCache();
                     this.expanded = false;
                     if (this.shouldShowPanel()) {
                         this.ensurePanel();
@@ -1737,10 +1729,7 @@ class PartyController extends FeatureController {
                     path === 'settings.partyShowPing' ||
                     path === 'settings.partyMaxMembers'
                 ) {
-                    this.rowCache.forEach((row) => row.remove());
-                    this.rowCache.clear();
-                    const container = this.panel?.querySelector('#members_container');
-                    if (container) container.replaceChildren();
+                    this.clearRowCache();
                     if (this.shouldShowPanel()) {
                         this.requestRender();
                     }
@@ -1756,6 +1745,32 @@ class PartyController extends FeatureController {
         this.updateStyles();
     }
 
+    isHeaderVisible() {
+        const settings = this.app.settings.settings;
+        return settings.partyShowHeader !== undefined ? settings.partyShowHeader !== false : settings.partyShowHeaderTotals !== false;
+    }
+    clearRowCache() {
+        this.rowCache.forEach((row) => row.remove());
+        this.rowCache.clear();
+        const container = this.panel?.querySelector('#members_container');
+        if (container) container.replaceChildren();
+    }
+    normalizeMember(member, selfSid, currentSelfNick) {
+        const isPlaying = Boolean(member.isPlaying ?? member.isAlive);
+        const id = String(member.id);
+        const isSelf = id === selfSid;
+        return {
+            id,
+            tagIndex: Number(member.tagIndex) || 0,
+            nick: (isSelf && currentSelfNick) || (typeof member.nick === 'string' ? member.nick : 'Unnamed'),
+            score: Number(member.score) || 0,
+            skin: typeof member.skin === 'string' ? member.skin : null,
+            color: typeof member.color === 'string' ? member.color : null,
+            isAlive: isPlaying,
+            isPlaying,
+            ping: typeof member.ping === 'number' ? member.ping : null,
+        };
+    }
     updateStyles() {
         if (!this.panel) return;
         const settings = this.app.settings.settings;
@@ -1787,11 +1802,9 @@ class PartyController extends FeatureController {
         this.panel.style.setProperty('--party-text-color', settings.partyTextColor ?? '#fafafa');
         this.panel.style.setProperty('--party-border-color', settings.partyBorderColor ?? 'transparent');
 
-        const showHeader =
-            settings.partyShowHeader !== undefined ? settings.partyShowHeader !== false : settings.partyShowHeaderTotals !== false;
         const header = this.panel.querySelector('header');
         if (header instanceof HTMLElement) {
-            header.style.display = showHeader ? 'flex' : 'none';
+            header.style.display = this.isHeaderVisible() ? 'flex' : 'none';
         }
     }
     closePanel() {
@@ -1924,11 +1937,7 @@ class PartyController extends FeatureController {
         });
         totals.append(memberIcon, scoreIcon);
         header.append(title, totals);
-        const showHeader =
-            this.app.settings.settings.partyShowHeader !== undefined
-                ? this.app.settings.settings.partyShowHeader !== false
-                : this.app.settings.settings.partyShowHeaderTotals !== false;
-        header.style.display = showHeader ? 'flex' : 'none';
+        header.style.display = this.isHeaderVisible() ? 'flex' : 'none';
         panel.append(header, members);
         panel.style.boxShadow = 'none';
         panel.style.left = `${this.app.settings.settings.partyPanel.x ?? 10}px`;
@@ -1988,20 +1997,8 @@ class PartyController extends FeatureController {
             null;
         for (const member of input) {
             if (!isObject(member) || member.id === undefined) continue;
-            const isPlaying = Boolean(member.isPlaying ?? member.isAlive);
-            const id = String(member.id);
-            const isSelf = id === selfSid;
-            this.members.set(id, {
-                id,
-                tagIndex: Number(member.tagIndex) || 0,
-                nick: (isSelf && currentSelfNick) || (typeof member.nick === 'string' ? member.nick : 'Unnamed'),
-                score: Number(member.score) || 0,
-                skin: typeof member.skin === 'string' ? member.skin : null,
-                color: typeof member.color === 'string' ? member.color : null,
-                isAlive: isPlaying,
-                isPlaying,
-                ping: typeof member.ping === 'number' ? member.ping : null,
-            });
+            const normalized = this.normalizeMember(member, selfSid, currentSelfNick);
+            this.members.set(normalized.id, normalized);
         }
         if (this.shouldShowPanel()) {
             this.requestRender();
@@ -2013,25 +2010,14 @@ class PartyController extends FeatureController {
         if (!isObject(member) || member.id === undefined) return;
         const id = String(member.id);
         if (this.members.has(id)) return;
-        const isPlaying = Boolean(member.isPlaying ?? member.isAlive);
         const selfSid = String(this.app.state.backend.sid);
-        const isSelf = id === selfSid;
-        const currentSelfNick = isSelf
-            ? (typeof this.app.state.nickname === 'string' && this.app.state.nickname.trim()) ||
-              document.querySelector(SELECTORS.nickname)?.value?.trim() ||
-              null
-            : null;
-        this.members.set(id, {
-            id,
-            tagIndex: Number(member.tagIndex) || 0,
-            nick: (isSelf && currentSelfNick) || (typeof member.nick === 'string' ? member.nick : 'Unnamed'),
-            score: Number(member.score) || 0,
-            skin: typeof member.skin === 'string' ? member.skin : null,
-            color: typeof member.color === 'string' ? member.color : null,
-            isAlive: isPlaying,
-            isPlaying,
-            ping: typeof member.ping === 'number' ? member.ping : null,
-        });
+        const currentSelfNick =
+            id === selfSid
+                ? (typeof this.app.state.nickname === 'string' && this.app.state.nickname.trim()) ||
+                  document.querySelector(SELECTORS.nickname)?.value?.trim() ||
+                  null
+                : null;
+        this.members.set(id, this.normalizeMember(member, selfSid, currentSelfNick));
         if (this.shouldShowPanel()) {
             this.requestRender();
         }
@@ -2235,11 +2221,9 @@ class PartyController extends FeatureController {
         }
 
         const settings = this.app.settings.settings;
-        const showHeader =
-            settings.partyShowHeader !== undefined ? settings.partyShowHeader !== false : settings.partyShowHeaderTotals !== false;
         const header = panel.querySelector('header');
         if (header instanceof HTMLElement) {
-            header.style.display = showHeader ? 'flex' : 'none';
+            header.style.display = this.isHeaderVisible() ? 'flex' : 'none';
         }
         if (totals instanceof HTMLElement) {
             totals.style.display = 'flex';
@@ -2674,17 +2658,6 @@ class MacroController extends FeatureController {
             event.stopPropagation();
             return;
         }
-        if (!event.repeat && event.isTrusted) {
-            const record = (values, prefix = 'macros.keys') => {
-                for (const [name, value] of Object.entries(values || {})) {
-                    const path = `${prefix}.${name}`;
-                    const binding = unwrapSettingScalar(value);
-                    if (path !== 'macros.keys.ping' && typeof binding === 'string' && this.matches(event, binding)) this.app.keybindUsage.record(path, binding);
-                    else if (value && typeof value === 'object' && !Array.isArray(value)) record(value, path);
-                }
-            };
-            record(this.app.settingsStore.get('macros.keys'));
-        }
         if (this.app.inputOwnership?.ownsKeyEvent(event)) return;
         const key = String(event.key).toLowerCase();
         const keys = this.app.settings?.macros?.keys;
@@ -2712,71 +2685,36 @@ class MacroController extends FeatureController {
         ) {
             this.nudgeVertical();
         }
-        if (this.matches(event, keys.toggle?.menu)) {
+        const runBinding = (binding, action, allowed = true) => {
+            if (!allowed || !this.matches(event, binding)) return false;
             if (event.key === 'Dead') event.preventDefault();
-            this.toggleMenu();
+            action();
+            return true;
+        };
+        runBinding(keys.toggle?.menu, () => this.toggleMenu());
+        if (
+            !runBinding(keys.splits?.double, () => this.split(2)) &&
+            !runBinding(keys.splits?.triple, () => this.split(3)) &&
+            !runBinding(keys.splits?.quad, () => this.split(4)) &&
+            !runBinding(keys.splits?.doubleTrick, () => this.trickSplit(2))
+        ) {
+            runBinding(keys.splits?.selfTrick, () => this.trickSplit(4));
         }
-        if (this.matches(event, keys.splits?.double)) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.split(2);
-        } else if (this.matches(event, keys.splits?.triple)) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.split(3);
-        } else if (this.matches(event, keys.splits?.quad)) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.split(4);
-        } else if (this.matches(event, keys.splits?.doubleTrick)) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.trickSplit(2);
-        } else if (this.matches(event, keys.splits?.selfTrick)) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.trickSplit(4);
-        }
-        if (this.matches(event, keys.line?.horizontal) && isMenuClosed()) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.toggleLock('horizontal');
-        }
-        if (this.matches(event, keys.line?.vertical) && isMenuClosed()) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.toggleLock('vertical');
-        }
-        if (this.matches(event, keys.line?.fixed) && isMenuClosed()) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.toggleLock('fixed');
-        }
-        if (this.matches(event, keys.location)) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.sendLocation();
-        }
-        if (this.matches(event, keys.toggle?.chat)) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.toggleChat();
-        }
-        if (this.matches(event, keys.toggle?.names)) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.toggleSetting('showNames');
-        }
-        if (this.matches(event, keys.toggle?.skins)) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.toggleSetting('showSkins');
-        }
-        if (this.matches(event, keys.toggle?.autoRespawn)) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.toggleSetting('autoRespawn');
-        }
-        if (this.matches(event, keys.toggle?.party)) {
-            if (event.key === 'Dead') event.preventDefault();
+        const menuClosed = isMenuClosed();
+        runBinding(keys.line?.horizontal, () => this.toggleLock('horizontal'), menuClosed);
+        runBinding(keys.line?.vertical, () => this.toggleLock('vertical'), menuClosed);
+        runBinding(keys.line?.fixed, () => this.toggleLock('fixed'), menuClosed);
+        runBinding(keys.location, () => this.sendLocation());
+        runBinding(keys.toggle?.chat, () => this.toggleChat());
+        runBinding(keys.toggle?.names, () => this.toggleSetting('showNames'));
+        runBinding(keys.toggle?.skins, () => this.toggleSetting('showSkins'));
+        runBinding(keys.toggle?.autoRespawn, () => this.toggleSetting('autoRespawn'));
+        runBinding(keys.toggle?.party, () => {
             const show = !unwrapSettingScalar(this.app.settingsStore.get('settings.showPartyPanel'));
             this.app.settingsStore.set('settings.showPartyPanel', show);
-        }
-        if (this.matches(event, keys.toggle?.hud)) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.toggleHud();
-        }
-        if (this.matches(event, keys.respawn)) {
-            if (event.key === 'Dead') event.preventDefault();
-            this.fastRespawn();
-        }
+        });
+        runBinding(keys.toggle?.hud, () => this.toggleHud());
+        runBinding(keys.respawn, () => this.fastRespawn());
     }
     /** @param {KeyboardEvent} event */
     handleKeyUp(event) {
@@ -2804,17 +2742,18 @@ class MacroController extends FeatureController {
         if (this.app.inputOwnership?.owns('mouseButtons', event.button)) return;
         const action = this.mouseBinding(event.button);
         if (!action) return;
-        if (event.isTrusted && action !== 'ping') this.app.keybindUsage.record(action, `mouse:${event.button}`, 'mouse');
         if (event.button !== 0) event.preventDefault();
-        if (action === 'fastfeed') {
-            this.startPointerFeed(event.button);
-        } else if (action === 'split') this.split(1);
-        else if (action === 'split2') this.split(2);
-        else if (action === 'split3') this.split(3);
-        else if (action === 'split4') this.split(4);
-        else if (action === 'freeze') this.toggleLock('horizontal');
-        else if (action === 'dTrick') this.trickSplit(2);
-        else if (action === 'sTrick') this.trickSplit(4);
+        const mouseActions = {
+            fastfeed: () => this.startPointerFeed(event.button),
+            split: () => this.split(1),
+            split2: () => this.split(2),
+            split3: () => this.split(3),
+            split4: () => this.split(4),
+            freeze: () => this.toggleLock('horizontal'),
+            dTrick: () => this.trickSplit(2),
+            sTrick: () => this.trickSplit(4),
+        };
+        mouseActions[action]?.();
     }
     /** @param {MouseEvent} event */
     handleMouseUp(event) {
@@ -3041,83 +2980,33 @@ class MacroController extends FeatureController {
 
         this.syncSigModHud(next);
     }
+    setHudElementVisible(element, visible, className = '') {
+        if (!(element instanceof HTMLElement)) return;
+        if (className) element.classList.add(className);
+        if (!visible) element.style.setProperty('display', 'none', 'important');
+        else element.style.removeProperty('display');
+    }
     syncSigFixHud(visible) {
-        const sfLeaderboard = document.getElementById('sf-leaderboard');
-        if (sfLeaderboard instanceof HTMLElement) {
-            if (!visible) {
-                sfLeaderboard.style.setProperty('display', 'none', 'important');
-            } else {
-                sfLeaderboard.style.removeProperty('display');
-            }
-        }
-
         const sfStats =
             document.querySelector('div[style*="white-space: pre"]')?.parentElement ||
             [...document.querySelectorAll('div')].find(
                 (el) =>
                     el.style?.position === 'fixed' && el.style?.left === '10px' && el.style?.top === '10px' && el.style?.width === '400px'
             );
-        if (sfStats instanceof HTMLElement) {
-            sfStats.classList.add('sf-stats-container');
-            if (!visible) {
-                sfStats.style.setProperty('display', 'none', 'important');
-            } else {
-                sfStats.style.removeProperty('display');
-            }
-        }
-
         const sfMinimap =
             window.sigfix?.ui?.minimap?.canvas ||
             [...document.querySelectorAll('canvas')].find(
                 (c) => c.style?.position === 'fixed' && c.style?.bottom === '0px' && c.style?.right === '0px' && c.id !== 'sf-canvas'
             );
-        if (sfMinimap instanceof HTMLElement) {
-            sfMinimap.classList.add('sf-minimap-canvas');
-            if (!visible) {
-                sfMinimap.style.setProperty('display', 'none', 'important');
-            } else {
-                sfMinimap.style.removeProperty('display');
-            }
-        }
-
-        const sfLinesplit = document.querySelector('div[style*="bottom: 10px"][style*="left: 50vw"]');
-        if (sfLinesplit instanceof HTMLElement) {
-            sfLinesplit.classList.add('sf-linesplit');
-            if (!visible) {
-                sfLinesplit.style.setProperty('display', 'none', 'important');
-            } else {
-                sfLinesplit.style.removeProperty('display');
-            }
-        }
-
-        const sfPerftab = document.querySelector('div[style*="top: 10px"][style*="left: 50vw"]');
-        if (sfPerftab instanceof HTMLElement) {
-            sfPerftab.classList.add('sf-perftab');
-            if (!visible) {
-                sfPerftab.style.setProperty('display', 'none', 'important');
-            } else {
-                sfPerftab.style.removeProperty('display');
-            }
-        }
-
-        const chatBlock = document.getElementById('chat_block');
-        if (chatBlock instanceof HTMLElement) {
-            if (!visible) {
-                chatBlock.style.setProperty('display', 'none', 'important');
-            } else {
-                chatBlock.style.removeProperty('display');
-            }
-        }
+        this.setHudElementVisible(document.getElementById('sf-leaderboard'), visible);
+        this.setHudElementVisible(sfStats, visible, 'sf-stats-container');
+        this.setHudElementVisible(sfMinimap, visible, 'sf-minimap-canvas');
+        this.setHudElementVisible(document.querySelector('div[style*="bottom: 10px"][style*="left: 50vw"]'), visible, 'sf-linesplit');
+        this.setHudElementVisible(document.querySelector('div[style*="top: 10px"][style*="left: 50vw"]'), visible, 'sf-perftab');
+        this.setHudElementVisible(document.getElementById('chat_block'), visible);
     }
     syncSigmallyHud(visible) {
-        const chatBlock = document.getElementById('chat_block');
-        if (chatBlock instanceof HTMLElement) {
-            if (!visible) {
-                chatBlock.style.setProperty('display', 'none', 'important');
-            } else {
-                chatBlock.style.removeProperty('display');
-            }
-        }
+        this.setHudElementVisible(document.getElementById('chat_block'), visible);
     }
     syncSigModHud(visible) {
         const party = this.app.features.get('party');
@@ -3341,6 +3230,13 @@ class SessionController extends FeatureController {
         }
         return null;
     }
+    recordElapsedLeaderboard(field, key, now) {
+        if (this[field] === null) return;
+        this.app.features.get('matchStatistics')?.recordLeaderboardTime({
+            [key]: Math.floor((now - this[field]) / 1_000),
+        });
+        this[field] = null;
+    }
     sampleSigFixDom(now) {
         const matchStatistics = this.app.features.get('matchStatistics');
         if (!matchStatistics || matchStatistics.matchStarted === null) return;
@@ -3352,19 +3248,9 @@ class SessionController extends FeatureController {
                     inTop10: position <= 10,
                 });
                 if (position <= 10 && this.domTop10Start === null) this.domTop10Start = now;
-                else if (position > 10 && this.domTop10Start !== null) {
-                    matchStatistics.recordLeaderboardTime({
-                        top10: Math.floor((now - this.domTop10Start) / 1_000),
-                    });
-                    this.domTop10Start = null;
-                }
+                else if (position > 10) this.recordElapsedLeaderboard('domTop10Start', 'top10', now);
                 if (position === 1 && this.domFirstStart === null) this.domFirstStart = now;
-                else if (position !== 1 && this.domFirstStart !== null) {
-                    matchStatistics.recordLeaderboardTime({
-                        first: Math.floor((now - this.domFirstStart) / 1_000),
-                    });
-                    this.domFirstStart = null;
-                }
+                else if (position !== 1) this.recordElapsedLeaderboard('domFirstStart', 'first', now);
             }
         }
         if (now - this.lastStatsEventAt >= 2_000) {
@@ -3374,17 +3260,8 @@ class SessionController extends FeatureController {
     }
     flushDomLeaderboardTimes() {
         const now = Date.now();
-        const matchStatistics = this.app.features.get('matchStatistics');
-        if (matchStatistics && this.domTop10Start !== null)
-            matchStatistics.recordLeaderboardTime({
-                top10: Math.floor((now - this.domTop10Start) / 1_000),
-            });
-        if (matchStatistics && this.domFirstStart !== null)
-            matchStatistics.recordLeaderboardTime({
-                first: Math.floor((now - this.domFirstStart) / 1_000),
-            });
-        this.domTop10Start = null;
-        this.domFirstStart = null;
+        this.recordElapsedLeaderboard('domTop10Start', 'top10', now);
+        this.recordElapsedLeaderboard('domFirstStart', 'first', now);
     }
     createStatsOverlay() {
         const settings = this.app.settings.settings;
@@ -3850,19 +3727,15 @@ class QuickAccessController extends FeatureController {
             event.preventDefault();
             this.setEditing(false);
         });
-        this.resources.listen(this.dialog, 'keydown', (event) => {
+        const closeOnEscape = (event) => {
             if (event.key !== 'Escape') return;
             event.preventDefault();
             event.stopPropagation();
             this.setEditing(false);
-        });
+        };
+        this.resources.listen(this.dialog, 'keydown', closeOnEscape);
         this.resources.listen(this.search, 'input', () => this.renderPicker());
-        this.resources.listen(this.search, 'keydown', (event) => {
-            if (event.key !== 'Escape') return;
-            event.preventDefault();
-            event.stopPropagation();
-            this.setEditing(false);
-        });
+        this.resources.listen(this.search, 'keydown', closeOnEscape);
         this.resources.listen(this.root, 'sigmod:settingchange', () => this.syncMirrors());
         this.resources.listen(document, 'sigmod:languagechange', () => this.syncLocalizedView());
         this.resources.listen(this.root, 'sigmod:tabchange', (event) => {
@@ -5024,8 +4897,6 @@ class SmartPingController extends FeatureController {
         }
 
         if (this.isPingInput(event) && !this.wheelOpen) {
-            const binding = unwrapSettingScalar(this.app.settings?.macros?.keys?.ping);
-            this.app.keybindUsage.record('macros.keys.ping', binding);
             event.preventDefault();
             this.openWheel({ type: 'key', code: event.code });
             this.wheelCancelled = false;
@@ -5064,7 +4935,6 @@ class SmartPingController extends FeatureController {
         }
 
         if (this.isPingInput(event) && !this.wheelOpen) {
-            this.app.keybindUsage.record('ping', `mouse:${event.button}`, 'mouse');
             event.preventDefault();
             this.openWheel({ type: 'mouse', button: event.button });
             this.wheelCancelled = false;
@@ -5130,26 +5000,26 @@ class SmartPingController extends FeatureController {
 
         this.wheelSlices = [];
 
-        const outerTypes = [
+        const wheelTypes = [
             { id: 'danger', name: 'Danger', icon: 'warning', color: '#ff3b3b', angle: -90 },
             { id: 'attack', name: 'Attack', icon: 'sword', color: '#ffa500', angle: 0 },
             { id: 'virus', name: 'Shoot Virus', icon: 'crosshair', color: '#4CAF50', angle: 90 },
             { id: 'defend', name: 'Defend', icon: 'shield', color: '#2196F3', angle: 180 },
+            { id: 'default', name: 'Ping', icon: 'mapPin', color: '#f1c40f', angle: 0, center: true },
         ];
 
-        outerTypes.forEach((type) => {
+        wheelTypes.forEach((type) => {
             const slice = createElement('div', {
-                className: 'ping-wheel-slice',
+                className: type.center ? 'ping-wheel-slice center-slice' : 'ping-wheel-slice',
                 attributes: { 'data-id': type.id },
             });
-
             const rad = (type.angle * Math.PI) / 180;
-            const dist = 60;
-
-            slice.style.setProperty('--tx', `${Math.cos(rad) * dist}px`);
-            slice.style.setProperty('--ty', `${Math.sin(rad) * dist}px`);
+            const tx = type.center ? 0 : Math.cos(rad) * 60;
+            const ty = type.center ? 0 : Math.sin(rad) * 60;
+            slice.style.setProperty('--tx', `${tx}px`);
+            slice.style.setProperty('--ty', `${ty}px`);
             slice.style.setProperty('--ping-color', type.color || '#fff');
-            slice.style.transform = `translate(var(--tx), var(--ty))`;
+            slice.style.transform = type.center ? 'translate(0px, 0px)' : `translate(var(--tx), var(--ty))`;
 
             const iconEl = createElement('div', {
                 className: 'ping-wheel-icon',
@@ -5157,36 +5027,11 @@ class SmartPingController extends FeatureController {
             });
             iconEl.style.color = type.color;
 
-            const translatedName = this.app.i18n?.message(type.name) ?? type.name;
-            const label = createElement('span', { text: translatedName });
-
+            const label = createElement('span', { text: this.app.i18n?.message(type.name) ?? type.name });
             slice.append(iconEl, label);
             this.wheelElement.append(slice);
             this.wheelSlices.push({ element: slice, id: type.id, angle: type.angle });
         });
-
-        const centerType = { id: 'default', name: 'Ping', icon: 'mapPin', color: '#f1c40f' };
-        const centerSlice = createElement('div', {
-            className: 'ping-wheel-slice center-slice',
-            attributes: { 'data-id': 'default' },
-        });
-        centerSlice.style.setProperty('--tx', '0px');
-        centerSlice.style.setProperty('--ty', '0px');
-        centerSlice.style.setProperty('--ping-color', centerType.color);
-        centerSlice.style.transform = 'translate(0px, 0px)';
-
-        const centerIconEl = createElement('div', {
-            className: 'ping-wheel-icon',
-            icon: centerType.icon,
-        });
-        centerIconEl.style.color = centerType.color;
-
-        const centerTranslatedName = this.app.i18n?.message(centerType.name) ?? centerType.name;
-        const centerLabel = createElement('span', { text: centerTranslatedName });
-
-        centerSlice.append(centerIconEl, centerLabel);
-        this.wheelElement.append(centerSlice);
-        this.wheelSlices.push({ element: centerSlice, id: 'default', angle: 0 });
 
         document.body.append(this.wheelElement);
         this.updateWheelHover();

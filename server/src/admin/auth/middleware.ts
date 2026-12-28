@@ -8,7 +8,7 @@ const createAdminMiddleware = (mutation: boolean, allowMultipart = false): Reque
     return (req, res, next) => {
         void (async () => {
             const config = readAdminConfig();
-            if (req.get('origin') && !exactOrigin(req, config.adminOrigin)) throw new HttpError(403, 'Forbidden');
+            if (req.get('origin') && !exactOrigin(req, config.allowedOrigins)) throw new HttpError(403, 'Forbidden');
             const token = getCookieToken(req, config.cookieName);
             if (!token) throw new HttpError(401, 'Authentication required');
             const now = new Date();
@@ -27,7 +27,7 @@ const createAdminMiddleware = (mutation: boolean, allowMultipart = false): Reque
                 const csrfToken = req.get('x-admin-csrf');
                 const csrfMatches =
                     typeof csrfToken === 'string' && csrfToken.length <= 128 && safeEqual(hash(csrfToken), session.csrfHash);
-                if (!exactOrigin(req, config.adminOrigin) || !csrfMatches) throw new HttpError(403, 'Forbidden');
+                if (!exactOrigin(req, config.allowedOrigins) || !csrfMatches) throw new HttpError(403, 'Forbidden');
                 const contentType = req.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
                 if (contentType !== 'application/json' && !(allowMultipart && contentType === 'multipart/form-data')) {
                     throw new HttpError(415, 'Unsupported media type');

@@ -10,27 +10,6 @@ import { google_user, modAccount, socketMessageData } from '../../types';
 import messageHandler from './messageHandler';
 import { getCachedClientContent } from '../../services/clientContent';
 import { randomBytes } from 'crypto';
-
-const zigFilePath: string = path.join(process.cwd(), 'zig');
-let isZigActive: boolean = false;
-
-const updateZigState = (): void => {
-    try {
-        const content: string = readFileSync(zigFilePath, 'utf-8').trim();
-        isZigActive = content === '1';
-        logger.info(`[WS] Zig state updated to: ${isZigActive}`);
-    } catch (err: unknown) {
-        logger.error(`[WS] Could not read zig file:`, err);
-    }
-};
-updateZigState();
-
-watch(zigFilePath, (eventType: WatchEventType, filename: string | null): void => {
-    if (eventType === 'change') {
-        updateZigState();
-    }
-});
-
 class Socket {
     ws: WebSocket;
     req: Request;
@@ -126,11 +105,6 @@ class Socket {
         this.send({ type: 'auth-challenge', content: this.authNonce });
 
         this.send({ type: 'client-content', content: getCachedClientContent() });
-
-        this.send({
-            type: 'zig-active',
-            content: isZigActive,
-        });
 
         if (wsHandler.alert.enabled) {
             this.send({

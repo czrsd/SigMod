@@ -141,6 +141,19 @@ class ProfileController extends FeatureController {
         const source = String(value ?? '');
         return safeHttpUrl(source, true) ?? (/^data:image\/(?:png|jpe?g|gif|webp);/i.test(source) ? source : '');
     }
+    createModalShell(titleText) {
+        const body = createElement('div', { className: 'signIn-wrapper' });
+        const header = createElement('div', { className: 'signIn-header' });
+        const closeWrap = createElement('div', { className: 'centerXY sigmod-modal-close-wrap' });
+        const close = createElement('button', {
+            className: 'modButton-black',
+            attributes: { type: 'button', 'aria-label': 'Close' },
+        });
+        close.innerHTML = icon('close', 20);
+        closeWrap.append(close);
+        header.append(createElement('span', { text: titleText }), closeWrap);
+        return { body, header, close };
+    }
     /** Display a public profile returned by /profile/:id. */
     async showProfile(id) {
         if (!id) return;
@@ -148,27 +161,9 @@ class ProfileController extends FeatureController {
             const payload = await this.request(`/profile/${encodeURIComponent(String(id))}`);
             if (!payload?.success || !isObject(payload.user)) throw new Error(String(payload?.message ?? 'Profile not found.'));
             const user = payload.user;
-            const body = createElement('div', {
-                className: 'signIn-wrapper',
-            });
-            const header = createElement('div', {
-                className: 'signIn-header',
-            });
-            header.append(
-                createElement('span', {
-                    text: this.message('Profile of {name}', { name: String(user.username ?? 'user') }),
-                })
+            const { body, header, close } = this.createModalShell(
+                this.message('Profile of {name}', { name: String(user.username ?? 'user') })
             );
-            const closeWrap = createElement('div', {
-                className: 'centerXY sigmod-modal-close-wrap',
-            });
-            const close = createElement('button', {
-                className: 'modButton-black',
-                attributes: { type: 'button', 'aria-label': 'Close' },
-            });
-            close.innerHTML = icon('close', 20);
-            closeWrap.append(close);
-            header.append(closeWrap);
             const content = createElement('div', {
                 className: 'signIn-body sigmod-profile-body',
             });
@@ -256,19 +251,7 @@ class ProfileController extends FeatureController {
             this.modal?.alert('Sign in before editing a profile.', 'info');
             return;
         }
-        const body = createElement('div', { className: 'signIn-wrapper' });
-        const header = createElement('div', { className: 'signIn-header' });
-        header.append(createElement('span', { text: 'Edit mod profile' }));
-        const closeWrap = createElement('div', {
-            className: 'centerXY sigmod-modal-close-wrap',
-        });
-        const close = createElement('button', {
-            className: 'modButton-black',
-            attributes: { type: 'button', 'aria-label': 'Close' },
-        });
-        close.innerHTML = icon('close', 20);
-        closeWrap.append(close);
-        header.append(closeWrap);
+        const { body, header, close } = this.createModalShell('Edit mod profile');
         const form = createElement('form', {
             className: 'signIn-body sigmod-profile-edit-form',
         });
@@ -380,30 +363,27 @@ class ProfileController extends FeatureController {
         scope?.listen(bio, 'input', () => {
             count.textContent = `${bio.value.length}/250`;
         });
+        const updateAvatar = async (path, init, fallbackMessage) => {
+            const payload = await this.request(path, init);
+            if (!payload?.success || !isObject(payload.user)) throw new Error(String(payload?.message ?? fallbackMessage));
+            this.applyAccount(payload.user);
+            avatar.src = this.safeImageUrl(payload.user.imageURL);
+        };
         scope?.listen(upload, 'change', async () => {
             const file = upload.files?.[0];
             if (!file) return;
             const formData = new FormData();
             formData.append('image', file);
-            await this.runEditorAction(errorText, async () => {
-                const payload = await this.request('/me/upload', {
-                    method: 'POST',
-                    body: formData,
-                });
-                if (!payload?.success || !isObject(payload.user)) throw new Error(String(payload?.message ?? 'Avatar upload failed.'));
-                this.applyAccount(payload.user);
-                avatar.src = this.safeImageUrl(payload.user.imageURL);
-            });
+            await this.runEditorAction(errorText, () =>
+                updateAvatar('/me/upload', { method: 'POST', body: formData }, 'Avatar upload failed.')
+            );
         });
         scope?.listen(remove, 'click', async () => {
             const confirmMsg = this.app.i18n?.message('Remove your profile picture?') ?? 'Remove your profile picture?';
             if (!confirm(confirmMsg)) return;
-            await this.runEditorAction(errorText, async () => {
-                const payload = await this.request('/me/remove', { method: 'DELETE' });
-                if (!payload?.success || !isObject(payload.user)) throw new Error(String(payload?.message ?? 'Avatar removal failed.'));
-                this.applyAccount(payload.user);
-                avatar.src = this.safeImageUrl(payload.user.imageURL);
-            });
+            await this.runEditorAction(errorText, () =>
+                updateAvatar('/me/remove', { method: 'DELETE' }, 'Avatar removal failed.')
+            );
         });
         scope?.listen(form, 'submit', async (event) => {
             event.preventDefault();
@@ -449,23 +429,7 @@ class ProfileController extends FeatureController {
     }
     /** Render and submit the legacy username/password account flow. */
     openAccountDialog(login) {
-        const body = createElement('div', { className: 'signIn-wrapper' });
-        const header = createElement('div', { className: 'signIn-header' });
-        header.append(
-            createElement('span', {
-                text: login ? 'Login' : 'Create an account',
-            })
-        );
-        const closeWrap = createElement('div', {
-            className: 'centerXY sigmod-modal-close-wrap',
-        });
-        const close = createElement('button', {
-            className: 'modButton-black',
-            attributes: { type: 'button', 'aria-label': 'Close' },
-        });
-        close.innerHTML = icon('close', 20);
-        closeWrap.append(close);
-        header.append(closeWrap);
+        const { body, header, close } = this.createModalShell(login ? 'Login' : 'Create an account');
         const form = createElement('form', { className: 'signIn-body' });
         const username = createElement('input', {
             className: 'form-control',
@@ -584,6 +548,9 @@ class ProfileController extends FeatureController {
             event.preventDefault();
             status.replaceChildren();
             submit.disabled = true;
+            const appendErrors = (items) => {
+                for (const item of items) status.append(createElement('p', { text: item?.message ?? item }));
+            };
             try {
                 const accountData = {
                     username: username.value,
@@ -597,19 +564,9 @@ class ProfileController extends FeatureController {
                     body: JSON.stringify(accountData),
                 });
                 if (!payload?.success || !isObject(payload.user)) {
-                    const errors = Array.isArray(payload?.errors)
-                        ? payload.errors
-                        : [
-                              {
-                                  message: payload?.message ?? 'Sign-in failed.',
-                              },
-                          ];
-                    for (const error of errors)
-                        status.append(
-                            createElement('p', {
-                                text: error?.message ?? error,
-                            })
-                        );
+                    appendErrors(
+                        Array.isArray(payload?.errors) ? payload.errors : [{ message: payload?.message ?? 'Sign-in failed.' }]
+                    );
                     return;
                 }
                 this.storeTokens(payload);
@@ -618,14 +575,8 @@ class ProfileController extends FeatureController {
                 this.modal.close('mod-account');
             } catch (error) {
                 const errors = Array.isArray(error?.payload?.errors) ? error.payload.errors : null;
-                if (errors?.length) {
-                    for (const item of errors)
-                        status.append(
-                            createElement('p', {
-                                text: item?.message ?? item,
-                            })
-                        );
-                } else status.textContent = this.message(error.message || 'Sign-in failed.');
+                if (errors?.length) appendErrors(errors);
+                else status.textContent = this.message(error.message || 'Sign-in failed.');
             } finally {
                 submit.disabled = false;
             }
@@ -842,11 +793,7 @@ class PrivateChatView {
         return total;
     }
     updateUnreadBadge() {
-        const badge = this.container?.querySelector('[data-friends-unread-badge]');
-        if (!(badge instanceof HTMLElement)) return;
-        const total = this.totalUnread();
-        badge.hidden = total <= 0;
-        badge.textContent = total > 99 ? '99+' : String(total);
+        this.controller.updateTabBadge('[data-friends-unread-badge]', this.totalUnread());
     }
     rememberMessage(id, message, unread = false) {
         if (!id) return;
@@ -1266,20 +1213,14 @@ class FriendsController extends FeatureController {
             return;
         }
         const view = target.getAttribute('data-friends-view');
-        if (view === 'friends') {
-            await this.openFriends();
-            return;
-        }
-        if (view === 'users') {
-            await this.openAllUsers();
-            return;
-        }
-        if (view === 'requests') {
-            await this.openRequests();
-            return;
-        }
-        if (view === 'settings') {
-            this.openSettings();
+        const viewHandlers = {
+            friends: () => this.openFriends(),
+            users: () => this.openAllUsers(),
+            requests: () => this.openRequests(),
+            settings: () => this.openSettings(),
+        };
+        if (view && viewHandlers[view]) {
+            await viewHandlers[view]();
             return;
         }
         const action = target.getAttribute('data-friend-action');
@@ -2022,12 +1963,15 @@ class FriendsController extends FeatureController {
     updateUnreadBadge() {
         return this.chatView.updateUnreadBadge();
     }
-    updateRequestBadge() {
-        const badge = this.container?.querySelector('[data-friends-request-badge]');
+    updateTabBadge(selector, count) {
+        const badge = this.container?.querySelector(selector);
         if (!(badge instanceof HTMLElement)) return;
-        const total = Math.max(0, Number(this.requestCount) || 0);
+        const total = Math.max(0, Number(count) || 0);
         badge.hidden = total <= 0;
         badge.textContent = total > 99 ? '99+' : String(total);
+    }
+    updateRequestBadge() {
+        this.updateTabBadge('[data-friends-request-badge]', this.requestCount);
     }
     async refreshRequestBadge() {
         if (!this.profileController?.profile) return;
@@ -2300,11 +2244,14 @@ class AnnouncementsController extends FeatureController {
         this.resources.listen(this.container, 'click', (event) => this.handleClick(event));
         void this.load();
     }
+    async fetchJson(path) {
+        const response = await fetch(`${ENDPOINTS.app}${path}`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+    }
     async load() {
         try {
-            const response = await fetch(`${ENDPOINTS.app}/announcements`);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const payload = await response.json();
+            const payload = await this.fetchJson('/announcements');
             const announcements = Array.isArray(payload.data) ? payload.data : [];
             announcements.sort(
                 (a, b) =>
@@ -2371,9 +2318,7 @@ class AnnouncementsController extends FeatureController {
         const id = target?.dataset.announcementId;
         if (!id) return;
         try {
-            const response = await fetch(`${ENDPOINTS.app}/announcement/${encodeURIComponent(id)}`);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const payload = await response.json();
+            const payload = await this.fetchJson(`/announcement/${encodeURIComponent(id)}`);
             const announcement = payload.data ?? payload;
             this.openAnnouncementTab(announcement);
         } catch (error) {
@@ -2671,13 +2616,34 @@ class StatisticsController extends FeatureController {
             this.massChart.update('none');
         }
     }
-    createHomeChart(Chart, canvas) {
-        if (this.homeChart) {
+    destroyChart(key) {
+        if (this[key]) {
             try {
-                this.homeChart.destroy();
-            } catch {}
-            this.homeChart = null;
+                this[key].destroy();
+            } catch {
+                // Ignore Chart.js teardown errors for detached canvases.
+            }
+            this[key] = null;
         }
+    }
+    buildChartOptions({ animation = false, interaction = undefined, scales, tooltipCallbacks }) {
+        return {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation,
+            ...(interaction ? { interaction } : {}),
+            scales,
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    displayColors: false,
+                    callbacks: tooltipCallbacks,
+                },
+            },
+        };
+    }
+    createHomeChart(Chart, canvas) {
+        this.destroyChart('homeChart');
         const context = canvas.getContext('2d');
         const gradient = context?.createLinearGradient(0, 0, canvas.width, 0);
         gradient?.addColorStop(0, 'rgba(104, 113, 241, .2)');
@@ -2699,39 +2665,21 @@ class StatisticsController extends FeatureController {
                     },
                 ],
             },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                animation: false,
+            options: this.buildChartOptions({
                 interaction: { intersect: false, mode: 'index' },
                 scales: {
                     x: { display: false },
-                    y: {
-                        display: false,
-                        beginAtZero: true,
-                        grace: '15%',
-                    },
+                    y: { display: false, beginAtZero: true, grace: '15%' },
                 },
-                plugins: {
-                    legend: { display: false },
-                    tooltip: {
-                        displayColors: false,
-                        callbacks: {
-                            title: () => '',
-                            label: (context) => formatDuration((context.raw || 0) * 60),
-                        },
-                    },
+                tooltipCallbacks: {
+                    title: () => '',
+                    label: (context) => formatDuration((context.raw || 0) * 60),
                 },
-            },
+            }),
         });
     }
     createTimeChart(Chart, canvas) {
-        if (this.timeChart) {
-            try {
-                this.timeChart.destroy();
-            } catch {}
-            this.timeChart = null;
-        }
+        this.destroyChart('timeChart');
         this.timeChart = new Chart(canvas, {
             type: 'line',
             data: {
@@ -2751,19 +2699,14 @@ class StatisticsController extends FeatureController {
                     },
                 ],
             },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
+            options: this.buildChartOptions({
+                animation: undefined,
                 interaction: { intersect: false, mode: 'index' },
                 scales: {
                     x: {
                         grid: { display: false },
                         border: { display: false },
-                        ticks: {
-                            color: '#606060',
-                            font: { size: 9 },
-                            maxTicksLimit: 7,
-                        },
+                        ticks: { color: '#606060', font: { size: 9 }, maxTicksLimit: 7 },
                     },
                     y: {
                         beginAtZero: true,
@@ -2777,25 +2720,14 @@ class StatisticsController extends FeatureController {
                         },
                     },
                 },
-                plugins: {
-                    legend: { display: false },
-                    tooltip: {
-                        displayColors: false,
-                        callbacks: {
-                            label: (context) => this.message('Played {duration}', { duration: formatDuration((context.raw || 0) * 60) }),
-                        },
-                    },
+                tooltipCallbacks: {
+                    label: (context) => this.message('Played {duration}', { duration: formatDuration((context.raw || 0) * 60) }),
                 },
-            },
+            }),
         });
     }
     createMassChart(Chart, canvas) {
-        if (this.massChart) {
-            try {
-                this.massChart.destroy();
-            } catch {}
-            this.massChart = null;
-        }
+        this.destroyChart('massChart');
         this.massChart = new Chart(canvas, {
             type: 'bar',
             data: {
@@ -2812,16 +2744,9 @@ class StatisticsController extends FeatureController {
                     },
                 ],
             },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                animation: false,
+            options: this.buildChartOptions({
                 scales: {
-                    x: {
-                        display: false,
-                        grid: { display: false },
-                        border: { display: false },
-                    },
+                    x: { display: false, grid: { display: false }, border: { display: false } },
                     y: {
                         beginAtZero: true,
                         border: { display: false },
@@ -2834,17 +2759,11 @@ class StatisticsController extends FeatureController {
                         },
                     },
                 },
-                plugins: {
-                    legend: { display: false },
-                    tooltip: {
-                        displayColors: false,
-                        callbacks: {
-                            title: (context) => `Match ${context[0].label}`,
-                            label: (context) => `Peak ${formatNumber(context.raw)}`,
-                        },
-                    },
+                tooltipCallbacks: {
+                    title: (context) => `Match ${context[0].label}`,
+                    label: (context) => `Peak ${formatNumber(context.raw)}`,
                 },
-            },
+            }),
         });
     }
     renderMatches(history) {
@@ -2921,24 +2840,9 @@ class StatisticsController extends FeatureController {
         return formatNumber(value);
     }
     destroyCharts() {
-        if (this.homeChart) {
-            try {
-                this.homeChart.destroy();
-            } catch {}
-            this.homeChart = null;
-        }
-        if (this.timeChart) {
-            try {
-                this.timeChart.destroy();
-            } catch {}
-            this.timeChart = null;
-        }
-        if (this.massChart) {
-            try {
-                this.massChart.destroy();
-            } catch {}
-            this.massChart = null;
-        }
+        this.destroyChart('homeChart');
+        this.destroyChart('timeChart');
+        this.destroyChart('massChart');
         this.chartPromise = null;
     }
     destroy() {

@@ -4,6 +4,7 @@ export type AdminOAuthTransaction = {
     stateHash: string;
     browserHash: string;
     verifier: string;
+    returnOrigin?: string;
     expiresAt: Date;
 };
 
@@ -12,6 +13,7 @@ const oauthTransactionSchema = new Schema<AdminOAuthTransaction>(
         stateHash: { type: String, required: true, unique: true },
         browserHash: { type: String, required: true },
         verifier: { type: String, required: true },
+        returnOrigin: { type: String, maxlength: 128 },
         expiresAt: { type: Date, required: true, expires: 0 },
     },
     { timestamps: true }

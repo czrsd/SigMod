@@ -274,8 +274,6 @@ interface extended_user extends google_user {
 const onGoogleAuth = async (user: extended_user, socket: socket) => {
     if (!user || !user._id) return;
 
-    user = { ...user };
-    delete (user as unknown as Record<string, unknown>).token;
     socket.user = user as google_user;
 
     try {

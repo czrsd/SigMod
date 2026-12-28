@@ -240,19 +240,37 @@ class LeaderboardTracker {
         this.emit('leaderboard-text', entries);
     }
 }
+const PROTOCOL_EVENTS = [
+    'open',
+    'close',
+    'error',
+    'packet',
+    'owned-cell',
+    'play-state',
+    'play-sent',
+    'border',
+    'chat',
+    'leaderboard',
+    'leaderboard-position',
+    'leaderboard-time',
+    'leaderboard-text',
+    'kill',
+    'world-update',
+    'password-required',
+    'stats',
+];
+const applyMovementOverride = (override, x, y) => {
+    if (!override) return { x, y };
+    if (override.lock === 'horizontal') return { x, y: override.y };
+    if (override.lock === 'vertical') return { x: override.x, y };
+    return { x: override.x, y: override.y };
+};
 const readWorldBorder = (reader) => {
     const left = reader.float64LE();
     const top = reader.float64LE();
     const right = reader.float64LE();
     const bottom = reader.float64LE();
-    return {
-        left,
-        top,
-        right,
-        bottom,
-        width: right - left,
-        height: bottom - top,
-    };
+    return { left, top, right, bottom, width: right - left, height: bottom - top };
 };
 const readChatMessage = (reader) => {
     reader.skip(1);
@@ -261,8 +279,68 @@ const readChatMessage = (reader) => {
     const blue = reader.uint8();
     const name = reader.utf8z();
     const message = reader.utf8z();
-    const color = `#${rgbToHex(red, green, blue)}`;
-    return { name: name.trim() || 'Unnamed', message, color };
+    return { name: name.trim() || 'Unnamed', message, color: `#${rgbToHex(red, green, blue)}` };
+};
+const readStatsPacket = (reader) => {
+    try {
+        return JSON.parse(reader.utf8z(10_000, true));
+    } catch {
+        return null;
+    }
+};
+const remainingBuffer = (reader) => {
+    const start = reader.view.byteOffset + reader.offset;
+    const end = reader.view.byteOffset + reader.view.byteLength;
+    return reader.view.buffer.slice(start, end);
+};
+const readWorldKillCount = (reader, message) => {
+    const killCount = reader.uint16LE();
+    if (killCount > 10_000 || killCount * 8 > reader.remaining) {
+        throw new RangeError(message);
+    }
+    return killCount;
+};
+const recordKill = (state, playerName) => {
+    if (!playerName || state.killedPlayers.has(playerName)) return;
+    state.killedPlayers.add(playerName);
+    state.emit('kill', { name: playerName });
+};
+const syncPlayState = (state, playing) => {
+    const isPlaying = Boolean(playing);
+    if (state.lastPlayState !== isPlaying) {
+        state.lastPlayState = isPlaying;
+        state.emit('play-state', isPlaying);
+    }
+};
+const isSigFixConnectionOpen = (connection) =>
+    Boolean(connection?.handshake && connection?.ws?.readyState === WebSocket.OPEN);
+const decodeCommonPacket = (handler, opcode, reader) => {
+    switch (opcode) {
+        case OPCODE.border:
+            handler.onBorderPacket(readWorldBorder(reader));
+            return true;
+        case OPCODE.chat:
+            handler.emit('chat', readChatMessage(reader));
+            return true;
+        case OPCODE.leaderboardText:
+            handler.leaderboard.decodeText(reader);
+            return true;
+        case OPCODE.leaderboardFfa:
+            if (handler.emitRawLeaderboard) {
+                handler.emit('leaderboard', remainingBuffer(reader));
+            }
+            handler.leaderboard.decodePosition(reader);
+            return true;
+        case OPCODE.passwordRequired:
+            handler.emit('password-required');
+            return true;
+        case OPCODE.stats: {
+            handler.onStatsPacket(reader);
+            return true;
+        }
+        default:
+            return false;
+    }
 };
 class NativeProtocol extends Emitter {
     constructor(socket, resources, logger) {
@@ -293,34 +371,26 @@ class NativeProtocol extends Emitter {
                         const jsonStr = decoder.decode(view.subarray(1, view.length - 1));
                         const playData = JSON.parse(jsonStr);
                         protocol.emit('play-sent', playData);
-                    } catch {}
+                    } catch (error) {
+                        protocol.logger.warnOnce('native-play-parse', 'Unable to parse outgoing play payload', error);
+                    }
                 }
             }
             if (!protocol.movementOverride || !protocol.isMovementPacket(data)) {
                 return protocol.rawSend(data);
             }
             const override = protocol.movementOverride;
-            let targetX = override.x;
-            let targetY = override.y;
+            let target = { x: override.x, y: override.y };
             if (override.lock === 'horizontal' || override.lock === 'vertical') {
                 try {
                     const reader = new PacketReader(data);
                     reader.skip(1);
-                    const mouseX = reader.int32LE();
-                    const mouseY = reader.int32LE();
-                    if (override.lock === 'horizontal') {
-                        targetX = mouseX;
-                        targetY = override.y;
-                    } else if (override.lock === 'vertical') {
-                        targetX = override.x;
-                        targetY = mouseY;
-                    }
+                    target = applyMovementOverride(override, reader.int32LE(), reader.int32LE());
                 } catch {
-                    targetX = override.x;
-                    targetY = override.y;
+                    target = { x: override.x, y: override.y };
                 }
             }
-            return protocol.rawSend(protocol.createMovePacket(targetX, targetY));
+            return protocol.rawSend(protocol.createMovePacket(target.x, target.y));
         };
         resources.patch(socket, 'send', sendFacade);
         resources.listen(socket, 'open', () => this.emit('open'));
@@ -362,22 +432,8 @@ class NativeProtocol extends Emitter {
     }
     sendMove(x, y) {
         if (!this.canSend()) return false;
-        const override = this.movementOverride;
-        let targetX = x;
-        let targetY = y;
-        if (override) {
-            if (override.lock === 'horizontal') {
-                targetX = x;
-                targetY = override.y;
-            } else if (override.lock === 'vertical') {
-                targetX = override.x;
-                targetY = y;
-            } else {
-                targetX = override.x;
-                targetY = override.y;
-            }
-        }
-        return this.send(this.createMovePacket(targetX, targetY));
+        const target = applyMovementOverride(this.movementOverride, x, y);
+        return this.send(this.createMovePacket(target.x, target.y));
     }
     createMovePacket(x, y) {
         const int32 = (value) => clamp(Number.isFinite(Number(value)) ? Math.trunc(Number(value)) : 0, -0x80000000, 0x7fffffff);
@@ -449,6 +505,7 @@ class NativeProtocol extends Emitter {
         this.emit('handshake');
     }
     decode(opcode, reader) {
+        if (decodeCommonPacket(this, opcode, reader)) return;
         switch (opcode) {
             case OPCODE.ownedCell: {
                 const id = reader.uint32LE();
@@ -465,28 +522,8 @@ class NativeProtocol extends Emitter {
                 this.resetMatchTracking();
                 this.emit('play-state', false);
                 break;
-            case 0x12:
-                break;
-            case OPCODE.border:
-                this.decodeBorder(reader);
-                break;
-            case OPCODE.chat:
-                this.decodeChat(reader);
-                break;
-            case OPCODE.leaderboardText:
-                this.leaderboard.decodeText(reader);
-                break;
-            case OPCODE.leaderboardFfa:
-                this.leaderboard.decodePosition(reader);
-                break;
             case OPCODE.move:
                 this.decodeWorld(reader);
-                break;
-            case OPCODE.passwordRequired:
-                this.emit('password-required');
-                break;
-            case OPCODE.stats:
-                this.decodeStats(reader);
                 break;
         }
     }
@@ -495,10 +532,7 @@ class NativeProtocol extends Emitter {
         this.leaderboard.finish();
     }
     decodeWorld(reader) {
-        const killCount = reader.uint16LE();
-        if (killCount > 10_000 || killCount * 8 > reader.remaining) {
-            throw new RangeError('Invalid world kill count');
-        }
+        const killCount = readWorldKillCount(reader, 'Invalid world kill count');
         for (let index = 0; index < killCount; index += 1) {
             const killerId = reader.uint32LE();
             const killedId = reader.uint32LE();
@@ -590,21 +624,14 @@ class NativeProtocol extends Emitter {
         this.snapshotDirty = true;
         const snapshot = this.worldSnapshot();
         this.emit('world-update', snapshot);
-        const isPlaying = Boolean(snapshot.playing);
-        if (this.lastPlayState !== isPlaying) {
-            this.lastPlayState = isPlaying;
-            this.emit('play-state', isPlaying);
-        }
+        syncPlayState(this, snapshot.playing);
     }
     trackKill(killerId, killedId) {
         if (!this.owned.has(killerId)) return;
         const killedCell = this.cells.get(killedId);
         if (!killedCell || killedCell.eject || killedCell.pellet) return;
         if (this.owned.has(killedId)) return;
-        const playerName = killedCell.name;
-        if (!playerName || this.killedPlayers.has(playerName)) return;
-        this.killedPlayers.add(playerName);
-        this.emit('kill', { name: playerName });
+        recordKill(this, killedCell.name);
     }
     worldSnapshot() {
         if (!this.snapshotDirty && this.snapshotCache) return this.snapshotCache;
@@ -646,20 +673,13 @@ class NativeProtocol extends Emitter {
         this.snapshotDirty = false;
         return this.snapshotCache;
     }
-    decodeBorder(reader) {
-        this.border = readWorldBorder(reader);
+    onBorderPacket(border) {
+        this.border = border;
         this.emit('border', this.border);
     }
-    decodeChat(reader) {
-        this.emit('chat', readChatMessage(reader));
-    }
-    decodeStats(reader) {
-        let stats;
-        try {
-            stats = JSON.parse(reader.utf8z(10_000, true));
-        } catch {
-            return;
-        }
+    onStatsPacket(reader) {
+        const stats = readStatsPacket(reader);
+        if (stats === null) return;
         if (Number.isFinite(stats?.playing)) this.playerCount = stats.playing;
         if (this.statsPingStarted !== null) {
             this.latency = performance.now() - this.statsPingStarted;
@@ -770,25 +790,7 @@ class NativeHostAdapter extends HostAdapter {
         const generation = ++this.socketGeneration;
         const scope = this.resources.child(`socket-${generation}`);
         this.protocol = new NativeProtocol(socket, scope, this.logger);
-        for (const type of [
-            'open',
-            'close',
-            'error',
-            'packet',
-            'owned-cell',
-            'play-state',
-            'play-sent',
-            'border',
-            'chat',
-            'leaderboard',
-            'leaderboard-position',
-            'leaderboard-time',
-            'leaderboard-text',
-            'kill',
-            'world-update',
-            'password-required',
-            'stats',
-        ]) {
+        for (const type of PROTOCOL_EVENTS) {
             scope.add(
                 this.protocol.on(type, (payload) => {
                     if (generation === this.socketGeneration && this.captureGameSockets) this.emit(type, payload);
@@ -853,33 +855,47 @@ class SigFixHostAdapter extends HostAdapter {
         this.leaderboard = new LeaderboardTracker((type, payload) => this.emit(type, payload));
         this.killedPlayers = new Set();
         this.lastOwnedCount = 0;
+        this.emitRawLeaderboard = true;
         this.snapshotCache = null;
         this.snapshotDirty = true;
     }
     isReady() {
         if (!HostResolver.isSigFixApi(this.api)) return false;
-        const connection = this.api.net.connections.get(this.api.world.selected);
-        return Boolean(connection?.handshake && connection?.ws?.readyState === WebSocket.OPEN);
+        return isSigFixConnectionOpen(this.api.net.connections.get(this.api.world.selected));
     }
     invalidateSnapshot() {
         this.snapshotDirty = true;
+    }
+    onBorderPacket(border) {
+        this.invalidateSnapshot();
+        this.emit('border', border);
+    }
+    onStatsPacket(reader) {
+        this.invalidateSnapshot();
+        const stats = readStatsPacket(reader);
+        if (stats === null) return;
+        const snapshot = this.snapshot();
+        if (Number.isFinite(snapshot.latency) && snapshot.latency >= 0) {
+            stats.latency = snapshot.latency;
+        }
+        this.emit('stats', stats);
+    }
+    runReadyAction(logKey, logMessage, action) {
+        if (!this.isReady()) return false;
+        try {
+            return action() !== false;
+        } catch (error) {
+            this.logger.warnOnce(logKey, logMessage, error);
+            return false;
+        }
     }
     start() {
         const adapter = this;
         const originalMove = this.api.net.move;
         const moveFacade = function (view, x, y) {
             if (adapter.movementOverride && view === adapter.api.world.selected) {
-                const override = adapter.movementOverride;
-                let targetX = override.x;
-                let targetY = override.y;
-                if (override.lock === 'horizontal') {
-                    targetX = x;
-                    targetY = override.y;
-                } else if (override.lock === 'vertical') {
-                    targetX = override.x;
-                    targetY = y;
-                }
-                return originalMove.call(this, view, targetX, targetY);
+                const target = applyMovementOverride(adapter.movementOverride, x, y);
+                return originalMove.call(this, view, target.x, target.y);
             }
             return originalMove.call(this, view, x, y);
         };
@@ -923,8 +939,8 @@ class SigFixHostAdapter extends HostAdapter {
         try {
             const reader = new PacketReader(data);
             const opcode = reader.uint8();
-            const packet = { opcode, buffer: data };
-            this.emit('packet', packet);
+            this.emit('packet', { opcode, buffer: data });
+            if (decodeCommonPacket(this, opcode, reader)) return;
             switch (opcode) {
                 case OPCODE.move:
                     this.invalidateSnapshot();
@@ -936,11 +952,7 @@ class SigFixHostAdapter extends HostAdapter {
                     const snapshot = this.snapshot();
                     const split = this.lastOwnedCount > 0 && snapshot.ownedCount > this.lastOwnedCount;
                     this.emit('owned-cell', { id, split });
-                    const isPlaying = Boolean(snapshot.playing);
-                    if (this.lastPlayState !== isPlaying) {
-                        this.lastPlayState = isPlaying;
-                        this.emit('play-state', isPlaying);
-                    }
+                    syncPlayState(this, snapshot.playing);
                     this.lastOwnedCount = snapshot.ownedCount;
                     break;
                 }
@@ -949,44 +961,8 @@ class SigFixHostAdapter extends HostAdapter {
                     this.killedPlayers.clear();
                     this.lastOwnedCount = 0;
                     this.leaderboard.finish();
-                    if (this.lastPlayState !== false) {
-                        this.lastPlayState = false;
-                        this.emit('play-state', false);
-                    }
+                    syncPlayState(this, false);
                     break;
-                case OPCODE.border:
-                    this.invalidateSnapshot();
-                    this.emit('border', readWorldBorder(reader));
-                    break;
-                case OPCODE.chat:
-                    this.emit('chat', readChatMessage(reader));
-                    break;
-                case OPCODE.leaderboardText:
-                    this.leaderboard.decodeText(reader);
-                    break;
-                case OPCODE.leaderboardFfa: {
-                    this.emit('leaderboard', this.remainingBuffer(reader));
-                    this.leaderboard.decodePosition(reader);
-                    break;
-                }
-                case OPCODE.passwordRequired:
-                    this.emit('password-required');
-                    break;
-                case OPCODE.stats: {
-                    this.invalidateSnapshot();
-                    let stats;
-                    try {
-                        stats = JSON.parse(reader.utf8z(10_000, true));
-                    } catch {
-                        break;
-                    }
-                    const snapshot = this.snapshot();
-                    if (Number.isFinite(snapshot.latency) && snapshot.latency >= 0) {
-                        stats.latency = snapshot.latency;
-                    }
-                    this.emit('stats', stats);
-                    break;
-                }
             }
         } catch (error) {
             this.logger.warnOnce('sigfix-packet-bridge', 'Unable to inspect a SigFix packet', error);
@@ -1031,8 +1007,7 @@ class SigFixHostAdapter extends HostAdapter {
         return count ? { x: x / count, y: y / count } : null;
     }
     decodeBridgeWorld(reader) {
-        const killCount = reader.uint16LE();
-        if (killCount > 10_000 || killCount * 8 > reader.remaining) throw new RangeError('Invalid SigFix world kill count');
+        const killCount = readWorldKillCount(reader, 'Invalid SigFix world kill count');
         let ownedIds = null;
         let ownedHashes = null;
         if (killCount > 0) {
@@ -1049,32 +1024,21 @@ class SigFixHostAdapter extends HostAdapter {
             if (killedCell.hash !== undefined && killedCell.hash !== null && ownedHashes?.has(killedCell.hash)) {
                 continue;
             }
-            const playerName = String(killedCell.name ?? '').trim();
-            if (!playerName || this.killedPlayers.has(playerName)) continue;
-            this.killedPlayers.add(playerName);
-            this.emit('kill', { name: playerName });
+            recordKill(this, String(killedCell.name ?? '').trim());
         }
         const snapshot = this.snapshot();
         this.lastOwnedCount = snapshot.ownedCount;
         this.emit('world-update', snapshot);
-        const isPlaying = Boolean(snapshot.playing);
-        if (this.lastPlayState !== isPlaying) {
-            this.lastPlayState = isPlaying;
-            this.emit('play-state', isPlaying);
-        }
-    }
-    remainingBuffer(reader) {
-        const start = reader.view.byteOffset + reader.offset;
-        const end = reader.view.byteOffset + reader.view.byteLength;
-        return reader.view.buffer.slice(start, end);
+        syncPlayState(this, snapshot.playing);
     }
     snapshot() {
         const { world, net } = this.api;
         const selected = world.selected;
+        const vision = world.views.get(selected);
+        const connection = net.connections.get(selected);
+        const connected = isSigFixConnectionOpen(connection);
         if (!this.snapshotDirty && this.snapshotCache && this.snapshotCache.selectedView === selected) {
-            const vision = world.views.get(selected);
-            const connection = net.connections.get(selected);
-            this.snapshotCache.connected = Boolean(connection?.handshake && connection?.ws?.readyState === WebSocket.OPEN);
+            this.snapshotCache.connected = connected;
             this.snapshotCache.position = this.averageOwnedPosition(selected, vision?.owned);
             return {
                 ...this.snapshotCache,
@@ -1083,9 +1047,7 @@ class SigFixHostAdapter extends HostAdapter {
                 border: this.snapshotCache.border ? { ...this.snapshotCache.border } : null,
             };
         }
-        const vision = world.views.get(selected);
         const owned = vision?.owned ?? [];
-        const connection = net.connections.get(selected);
         let totalOwned = 0;
         let totalScore = 0;
         for (const [viewId, otherVision] of world.views) {
@@ -1106,7 +1068,7 @@ class SigFixHostAdapter extends HostAdapter {
               }
             : null;
         this.snapshotCache = {
-            connected: Boolean(connection?.handshake && connection?.ws?.readyState === WebSocket.OPEN),
+            connected,
             playing: totalOwned > 0,
             selectedView: selected,
             position,
@@ -1124,69 +1086,30 @@ class SigFixHostAdapter extends HostAdapter {
         };
     }
     sendPlay(data) {
-        if (!this.isReady()) return false;
-        try {
+        return this.runReadyAction('sigfix-send-play', 'Unable to send play through SigFix', () => {
             this.api.net.play(this.api.world.selected, data);
-            return true;
-        } catch (error) {
-            this.logger.warnOnce('sigfix-send-play', 'Unable to send play through SigFix', error);
-            return false;
-        }
+        });
     }
     sendChat(message) {
-        if (!this.isReady()) return false;
-        try {
+        return this.runReadyAction('sigfix-send-chat', 'Unable to send chat through SigFix', () => {
             this.api.net.chat(String(message), this.api.world.selected);
-            return true;
-        } catch (error) {
-            this.logger.warnOnce('sigfix-send-chat', 'Unable to send chat through SigFix', error);
-            return false;
-        }
+        });
     }
     sendMove(x, y) {
-        if (!this.isReady()) return false;
-        let targetX = x;
-        let targetY = y;
-        if (this.movementOverride) {
-            if (this.movementOverride.lock === 'horizontal') {
-                targetX = x;
-                targetY = this.movementOverride.y;
-            } else if (this.movementOverride.lock === 'vertical') {
-                targetX = this.movementOverride.x;
-                targetY = y;
-            } else {
-                targetX = this.movementOverride.x;
-                targetY = this.movementOverride.y;
-            }
-        }
-        try {
-            this.api.net.move(this.api.world.selected, targetX, targetY);
-            return true;
-        } catch (error) {
-            this.logger.warnOnce('sigfix-send-move', 'Unable to send movement through SigFix', error);
-            return false;
-        }
+        return this.runReadyAction('sigfix-send-move', 'Unable to send movement through SigFix', () => {
+            const target = applyMovementOverride(this.movementOverride, x, y);
+            this.api.net.move(this.api.world.selected, target.x, target.y);
+        });
     }
     sendAction(action) {
-        if (!this.isReady()) return false;
-        const method = {
-            split: 'split',
-            eject: 'w',
-            qDown: 'qdown',
-            qUp: 'qup',
-        }[action];
+        const method = { split: 'split', eject: 'w', qDown: 'qdown', qUp: 'qup' }[action];
         if (!method || typeof this.api.net[method] !== 'function') return false;
-        try {
+        return this.runReadyAction(`sigfix-send-${action}`, 'Unable to send action through SigFix', () => {
             this.api.net[method](this.api.world.selected);
-            return true;
-        } catch (error) {
-            this.logger.warnOnce(`sigfix-send-${action}`, 'Unable to send action through SigFix', error);
-            return false;
-        }
+        });
     }
     respawn() {
-        if (!this.isReady()) return false;
-        try {
+        return this.runReadyAction('sigfix-respawn', 'Unable to respawn through SigFix API', () => {
             const view = this.api.world?.selected;
             if (view === undefined) return false;
             const name = typeof this.api.input?.name === 'function' ? this.api.input.name(view) : '';
@@ -1199,10 +1122,8 @@ class SigFixHostAdapter extends HostAdapter {
                 this.api.net.play(view, playData);
                 return true;
             }
-        } catch (error) {
-            this.logger.warnOnce('sigfix-respawn', 'Unable to respawn through SigFix API', error);
-        }
-        return false;
+            return false;
+        });
     }
     setMovementOverride(position) {
         this.movementOverride = position;

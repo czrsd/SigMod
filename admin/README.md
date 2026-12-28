@@ -24,9 +24,7 @@ Build once and serve the result from the local backend, or run Vite for hot relo
 npm --prefix admin run dev
 ```
 
-In the separate terminal running the local v5 backend, set `ADMIN_VITE_DEV=true` for development only. Open the backend's `/admin/`, normally `http://localhost:3001/admin/`, matching `ADMIN_ORIGIN`. The backend proxies dashboard HTTP requests to loopback Vite on port 5173, while API requests retain the backend origin. Vite HMR connects directly to localhost:5173. This mode is ignored in production.
-
-Do not open the Vite port as the dashboard's normal browser entry point: it would send a different Origin on protected writes. A local backend needs its normal database and Discord development configuration; the fixture below avoids both for visual tests.
+In local development, Vite runs on port 5173 and proxies `/api` and `/profiles` requests to the local v5 backend (`http://127.0.0.1:3001` by default, override with `VITE_BACKEND_ORIGIN` or `BACKEND_PORT`), so `http://localhost:5173/admin/` works directly for dashboard login, reads, and writes alongside `ADMIN_ORIGIN=http://localhost:3001`. Alternatively, set `ADMIN_VITE_DEV=true` on the local backend and open `http://localhost:3001/admin/` so the backend proxies `/admin/` HTTP requests to loopback Vite on port 5173 while Vite HMR connects directly to `localhost:5173`. Both Vite dev modes are ignored in production. A local backend needs its normal database and Discord development configuration; the fixture below avoids both for visual tests.
 
 ## Modules
 

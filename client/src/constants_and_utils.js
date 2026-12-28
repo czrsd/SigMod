@@ -14,7 +14,7 @@ const SIGMOD_DEV = {
 };
 const BUILD = {
     version: 11,
-    release: '11.0.1',
+    release: '11.0.2',
     serverVersion: '5.0.0',
     settingsVersion: 3,
 };
@@ -168,7 +168,6 @@ const STORAGE = {
  */
 /** @type {SigModSettings} */
 const DEFAULT_SETTINGS = {
-    analytics: 'on',
     storageVersion: BUILD.settingsVersion,
     macros: {
         feedSpeed: 40,

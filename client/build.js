@@ -13,8 +13,6 @@ async function build() {
         'constants_and_utils.js',
         'core.js',
         'network.js',
-        'keybind_usage.js',
-        'settings_usage.js',
         'remote_content.js',
         'ui.js',
         'render.js',
@@ -25,10 +23,6 @@ async function build() {
 
     let sourceCode = '';
     for (const file of files) {
-        if (file === 'settings_usage.js') {
-            const schema = JSON.parse(fs.readFileSync(path.join(__dirname, '../server/src/config/settingsUsageSchema.json'), 'utf8'));
-            sourceCode += `const SETTINGS_USAGE_SCHEMA = ${JSON.stringify(schema)};\n`;
-        }
         sourceCode += fs.readFileSync(path.join(__dirname, 'src', file), 'utf8') + '\n';
     }
 

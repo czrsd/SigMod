@@ -300,7 +300,11 @@ class ModalController extends FeatureController {
         );
         this.resources.add(
             this.app.backend.on('error', (content) => {
-                this.alert(String(content?.message ?? content ?? 'Unknown error'), 'danger');
+                const text =
+                    typeof content === 'string'
+                        ? content
+                        : content?.message || (content instanceof Event ? 'Unable to connect to SigMod backend.' : 'Unknown error');
+                this.alert(text, 'danger');
             })
         );
         this.resources.add(this.app.backend.on('update-available', (url) => this.showUpdate(url)));
@@ -797,6 +801,136 @@ class MenuController extends FeatureController {
         });
     }
     template() {
+        const navChildren = (items) =>
+            items.map(([tab, label]) => `<button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="${tab}" data-nav-managed>${label}</button>`).join('');
+        const navGroup = (category, iconName, label, items, wrapperClass = 'mod_nav_group', childrenClass = 'mod_nav_children') => `
+                                <div class="${wrapperClass}" data-nav-group="${category}">
+                                    <button type="button" class="mod_nav_btn mod_nav_category" data-nav-category="${category}" data-nav-managed aria-expanded="false">
+                                        ${icon(iconName, 14)}
+                                        <span class="mod_nav_label">${label}</span>
+                                        <span class="mod_nav_chevron" aria-hidden="true">›</span>
+                                    </button>
+                                    <div class="${childrenClass}">${navChildren(items)}</div>
+                                </div>`;
+        const statsKpis = [
+            ['Time played', 'statistics-time-played', '0m'],
+            ['Highest mass', 'statistics-highest-mass', '0'],
+            ['Deaths', 'statistics-total-deaths', '0'],
+            ['Total mass', 'statistics-total-mass', '0'],
+        ];
+        const perfStats = [
+            ['Kills', 'statistics-kills', '0'],
+            ['Avg. kills', 'statistics-avg-kills', '0'],
+            ['Pellets', 'statistics-pellets', '0'],
+            ['Splits', 'statistics-splits', '0'],
+            ['Best place', 'statistics-best-position', '—'],
+            ['Avg. ping', 'statistics-average-ping', '—'],
+        ];
+        const macroSections = [
+            ['Actions', [
+                ['label', 'Rapid Feed', 'modinput1', 'rapidFeed', 'Rapid Feed', 'macros.keys.rapidFeed'],
+                ['label', 'Respawn', 'modinput15', 'respawn', 'Respawn', 'macros.keys.respawn', 'Press the assigned key to respawn your cell when your score is below 5.5k. Requires a Google login.', 'down'],
+                ['label', 'Ping', 'modinput18', 'ping', 'Ping', 'macros.keys.ping', 'Sends a quick ping or opens the ping wheel to alert tag teammates of your location. You must be in a tag to use this keybind.'],
+            ]],
+            ['Splits', [
+                ['label', 'Double Split', 'modinput2', 'splits.double', 'Double split', 'macros.keys.splits.double'],
+                ['label', 'Triple Split', 'modinput3', 'splits.triple', 'Triple split', 'macros.keys.splits.triple'],
+                ['label', 'Quad Split', 'modinput4', 'splits.quad', 'Quad split', 'macros.keys.splits.quad'],
+                ['div', 'Double Trick', 'modinput13', 'splits.doubleTrick', 'Double Trick', 'macros.keys.splits.doubleTrick', 'Performs two quick splits with a timed delay, perfect for double splitting into a teammate or target.'],
+                ['div', 'Self Trick', 'modinput14', 'splits.selfTrick', 'Self Trick', 'macros.keys.splits.selfTrick', 'Performs four rapid splits with a timed delay, quickly splitting all pieces for a self trick split.'],
+            ]],
+            ['Movement', [
+                ['label', 'Horizontal Line', 'modinput5', 'line.horizontal', 'Horizontal line', 'macros.keys.line.horizontal'],
+                ['label', 'Vertical Line', 'modinput7', 'line.vertical', 'Vertical line', 'macros.keys.line.vertical'],
+                ['label', 'Fixed Line', 'modinput16', 'line.fixed', 'Fixed line', 'macros.keys.line.fixed', 'Freezes your aim position in place so your cell maintains a straight trajectory without following the mouse.'],
+            ]],
+            ['Toggle keybinds', [
+                ['div', 'Toggle Menu', 'modinput6', 'toggle.menu', 'Toggle Menu', 'macros.keys.toggle.menu'],
+                ['div', 'Toggle Names', 'modinput10', 'toggle.names', 'Toggle Names', 'macros.keys.toggle.names'],
+                ['div', 'Toggle Skins', 'modinput11', 'toggle.skins', 'Toggle Skins', 'macros.keys.toggle.skins'],
+                ['div', 'Toggle Autorespawn', 'modinput12', 'toggle.autoRespawn', 'Toggle Autorespawn', 'macros.keys.toggle.autoRespawn'],
+                ['div', 'Toggle Party Panel', 'modinput19', 'toggle.party', 'Toggle Party Panel', 'macros.keys.toggle.party'],
+                ['div', 'Toggle HUD', 'modinput20', 'toggle.hud', 'Toggle HUD', 'macros.keys.toggle.hud'],
+            ]],
+        ];
+        const gameColors = [
+            ['Map', 'mapColor'],
+            ['Border', 'borderColor'],
+            ['Food', 'foodColor', 'Does not work with jelly physics'],
+            ['Cells', 'cellColor', 'Does not work with jelly physics'],
+        ];
+        const gameImages = [
+            ['Map Image', 'mapImageSelect', 'Select map image'],
+            ['Virus Image', 'virusImageSelect', 'Select virus image'],
+        ];
+        const gameSkins = [
+            ['Skins', 'mod-showSkins'],
+            ['Only show bot skins (SigFixes)', 'botSkinsOnly', 'game.botSkinsOnly', 'Matches the listed bot names exactly.'],
+            ['Also show my own skin', 'showOwnSkinWithBots', 'game.showOwnSkinWithBots', 'Keeps your own cell skins visible when bot-only skins are enabled.'],
+        ];
+        const nameToggles = [
+            ['Names', 'mod-showNames', '', { textClass: 'text' }],
+            ['Hide my name for me', 'hideOwnName', 'game.hideOwnName', { textClass: 'text', title: 'Your real name is still visible to other players.' }],
+            ['Shorten names', 'shortenNames', 'game.shortenNames', { title: 'Long nicknames will be shorten on the leaderboard & ingame' }],
+            ['Text outlines & shadows', 'removeOutlines', 'game.removeOutlines'],
+        ];
+        const nameColorItem = (label, id, path) => `<div class="name-color-item"><span>${label}</span><input type="color" value="#ffffff" id="${id}" class="colorInput" data-setting="${path}"><code class="name-color-value" data-name-color-value="${path}">#FFFFFF</code></div>`;
+        const radiusSliders = [
+            ['Input border radius', 'reset_input_radius', 'theme-inputBorderRadius', 0, 20, 2, 'themes.inputBorderRadius'],
+            ['Menu border radius', 'reset_menu_radius', 'theme-menuBorderRadius', 0, 50, 2, 'themes.menuBorderRadius'],
+        ];
+        const menuToggles = [
+            ['Input border', 'theme-inputBorder', 'themes.inputBorder', { checkedValue: '1px', uncheckedValue: '0px' }],
+            ['Hide Discord Button', 'hideDiscordBtns', 'themes.hideDiscordBtns'],
+            ['Hide Language Buttons', 'hideLangs', 'themes.hideLangs'],
+            ['Hide Ads & Trackers', 'hideAds', 'themes.hideAds', { title: 'Blocks Google Ads, DoubleClick, Tag Manager & Analytics' }],
+            ['Show promotions', 'showPromotions', 'themes.showPromotions'],
+        ];
+        const chatToggles = [
+            ['Show timestamps', 'showChatTime'],
+            ['Use name colors', 'showNameColors'],
+            ['Show Main / Party tabs', 'showPartyMain'],
+            ['Blur party tag', 'blurTag'],
+            ['Compact chat', 'compactChat'],
+        ];
+        const chatColors = [
+            ['Text', 'chatTextColor', 'chatTextColorInput'],
+            ['Background', 'chatBackground', 'chatBackgroundInput'],
+            ['Accent', 'chatThemeChanger', 'chatThemeColorInput'],
+        ];
+        const partyMainToggles = [
+            ['Show party panel', 'showPartyPanel', 'settings.showPartyPanel'],
+            ['Blur party tag', 'party-blurTag', 'chat.blurTag'],
+            ['Compact layout', 'partyCompact', 'settings.partyCompact'],
+            ['Highlight myself', 'partyHighlightSelf', 'settings.partyHighlightSelf'],
+        ];
+        const partyMainSliders = [
+            ['Panel scale', 'partyScale', 'settings.partyScale', 0.5, 2, 0.05, 'partyScaleText', '1.00x'],
+            ['Max width', 'partyMaxWidth', 'settings.partyMaxWidth', 120, 600, 10, 'partyMaxWidthText', '240px'],
+            ['Ping duration', 'pingDuration', 'settings.pingDuration', 500, 15000, 500, 'pingDurationText', '2.0s'],
+            ['Max visible members', 'partyMaxMembers', 'settings.partyMaxMembers', 3, 30, 1, 'partyMaxMembersText', '10'],
+        ];
+        const partyDisplayToggles = [
+            ['Skin avatars &amp; colors', 'partyShowSkins', 'settings.partyShowSkins'],
+            ['Member scores', 'partyShowScores', 'settings.partyShowScores'],
+            ['Tag index badges', 'partyShowIndexes', 'settings.partyShowIndexes'],
+            ['Panel header', 'partyShowHeader', 'settings.partyShowHeader'],
+            ['Member ping status', 'partyShowPing', 'settings.partyShowPing'],
+        ];
+        const partyStyleSliders = [
+            ['Corner radius', 'partyBorderRadius', 'settings.partyBorderRadius', 0, 20, 1, 'partyBorderRadiusText', '6px'],
+            ['Backdrop blur', 'partyBlur', 'settings.partyBlur', 0, 20, 1, 'partyBlurText', '0px'],
+        ];
+        const partyColors = [
+            ['Background', 'partyBgColor'],
+            ['Text', 'partyTextColor'],
+            ['Border', 'partyBorderColor'],
+        ];
+        const scopeButtons = `
+                                                    <button class="settings-scope-option active" data-scope="game" type="button">Game</button>
+                                                    <button class="settings-scope-option active" data-scope="sigmod" type="button">SigMod</button>
+                                                    <button class="settings-scope-option" data-scope="sigfix" type="button" hidden>SigFixes</button>`;
+        const credits = ['Jb', 'Black', '8y8x', 'Dreamz', 'Ultra', 'Xaris', 'Benzofury'];
         return `
                 <div class="mod_menu_wrapper">
                     <div class="mod_menu_header" data-sigmod-localize>
@@ -811,57 +945,31 @@ class MenuController extends FeatureController {
                                     <span class="mod_nav_label">Home</span>
                                 </button>
                             </div>
-
                             <div class="mod_nav_features-scroll" aria-label="Features">
-                                <div class="mod_nav_group" data-nav-group="controls">
-                                    <button type="button" class="mod_nav_btn mod_nav_category" data-nav-category="controls" data-nav-managed aria-expanded="false">
-                                        ${icon('keyboard', 14)}
-                                        <span class="mod_nav_label">Controls</span>
-                                        <span class="mod_nav_chevron" aria-hidden="true">›</span>
-                                    </button>
-                                    <div class="mod_nav_children">
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_macros" data-nav-managed>Keyboard</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_controls_mouse" data-nav-managed>Mouse</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_controls_advanced" data-nav-managed>Advanced</button>
-                                    </div>
-                                </div>
-
-                                <div class="mod_nav_group" data-nav-group="appearance">
-                                    <button type="button" class="mod_nav_btn mod_nav_category" data-nav-category="appearance" data-nav-managed aria-expanded="false">
-                                        ${icon('palette', 14)}
-                                        <span class="mod_nav_label">Appearance</span>
-                                        <span class="mod_nav_chevron" aria-hidden="true">›</span>
-                                    </button>
-                                    <div class="mod_nav_children">
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_game" data-nav-managed>Game</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_name" data-nav-managed>Names</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_themes" data-nav-managed>Themes</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_settings_interface" data-nav-managed>Interface</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_chat_settings" data-nav-managed>Chat</button>
-                                        <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_party" data-nav-managed>Party</button>
-                                    </div>
-                                </div>
-
+                                ${navGroup('controls', 'keyboard', 'Controls', [
+                                    ['mod_macros', 'Keyboard'],
+                                    ['mod_controls_mouse', 'Mouse'],
+                                    ['mod_controls_advanced', 'Advanced'],
+                                ])}
+                                ${navGroup('appearance', 'palette', 'Appearance', [
+                                    ['mod_game', 'Game'],
+                                    ['mod_name', 'Names'],
+                                    ['mod_themes', 'Themes'],
+                                    ['mod_settings_interface', 'Interface'],
+                                    ['mod_chat_settings', 'Chat'],
+                                    ['mod_party', 'Party'],
+                                ])}
                                 <button type="button" class="mod_nav_btn" data-mod-tab="mod_friends" data-nav-managed>
                                     ${icon('users', 14)}
                                     <span class="mod_nav_label">Friends</span>
                                 </button>
                             </div>
-
                             <div class="mod_nav_other_extensions mod_nav_external" data-nav-other-extensions-slot data-nav-external-slot aria-label="Other extensions"></div>
-
-                            <div class="mod_nav_misc-section" data-nav-group="misc">
-                                <button type="button" class="mod_nav_btn mod_nav_category" data-nav-category="misc" data-nav-managed aria-expanded="false">
-                                    ${icon('more', 14)}
-                                    <span class="mod_nav_label">Misc</span>
-                                    <span class="mod_nav_chevron" aria-hidden="true">›</span>
-                                </button>
-                                <div class="mod_nav_misc-children">
-                                    <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_settings_data" data-nav-managed>Data</button>
-                                    <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_statistics" data-nav-managed>Statistics</button>
-                                    <button type="button" class="mod_nav_btn mod_nav_subbtn" data-mod-tab="mod_info" data-nav-managed>Info</button>
-                                </div>
-                            </div>
+                            ${navGroup('misc', 'more', 'Misc', [
+                                ['mod_settings_data', 'Data'],
+                                ['mod_statistics', 'Statistics'],
+                                ['mod_info', 'Info'],
+                            ], 'mod_nav_misc-section', 'mod_nav_misc-children')}
                         </nav>
                         <main class="mod_menu_content">
                             <section class="mod_tab" id="mod_home" data-mod-panel>
@@ -877,13 +985,11 @@ class MenuController extends FeatureController {
                                         <div id="sigmod-home-search-results" class="home-search-results" role="listbox" hidden></div>
                                     </div>
                                 </div>
-
                                 <div class="home-dashboard">
                                     <div class="home-card-wrapper home-quick-wrapper">
                                         <div class="home-section-heading">Quick access</div>
                                         <div class="home-card home-card-quick quickAccess" id="mod_qaccess"></div>
                                     </div>
-
                                     <div class="home-right-stack">
                                         <div class="home-card-wrapper home-stats-wrapper">
                                             <div class="home-section-heading">Statistics</div>
@@ -901,14 +1007,12 @@ class MenuController extends FeatureController {
                                                 </div>
                                             </button>
                                         </div>
-
                                         <div class="home-card-wrapper">
                                             <div class="home-section-heading">Recently accessed</div>
                                             <div class="home-card">
                                                 <div id="mod-recent-access" class="home-recent-list"></div>
                                             </div>
                                         </div>
-
                                         <div class="home-card-wrapper">
                                             <div class="home-section-heading">Announcements</div>
                                             <div class="home-card">
@@ -923,37 +1027,11 @@ class MenuController extends FeatureController {
 
                             <section class="mod_tab scroll" id="mod_statistics" data-mod-panel>
                                 <div class="statistics-page">
-                                    <div class="statistics-header">
-                                        <div>
-                                            <div class="statistics-title">Statistics</div>
-                                        </div>
-                                    </div>
-
-                                    <div class="statistics-kpis">
-                                        <div class="statistics-kpi">
-                                            <span>Time played</span>
-                                            <strong id="statistics-time-played">0m</strong>
-                                        </div>
-                                        <div class="statistics-kpi">
-                                            <span>Highest mass</span>
-                                            <strong id="statistics-highest-mass">0</strong>
-                                        </div>
-                                        <div class="statistics-kpi">
-                                            <span>Deaths</span>
-                                            <strong id="statistics-total-deaths">0</strong>
-                                        </div>
-                                        <div class="statistics-kpi">
-                                            <span>Total mass</span>
-                                            <strong id="statistics-total-mass">0</strong>
-                                        </div>
-                                    </div>
-
+                                    <div class="statistics-header"><div><div class="statistics-title">Statistics</div></div></div>
+                                    <div class="statistics-kpis">${statsKpis.map(([label, id, val]) => `<div class="statistics-kpi"><span>${label}</span><strong id="${id}">${val}</strong></div>`).join('')}</div>
                                     <section class="statistics-panel statistics-panel-wide">
                                         <div class="statistics-panel-head">
-                                            <div>
-                                                <strong>Play time</strong>
-                                                <span>Recent matches</span>
-                                            </div>
+                                            <div><strong>Play time</strong><span>Recent matches</span></div>
                                             <span id="statistics-average-time">${this.message('{time} avg.', { time: '0m' })}</span>
                                         </div>
                                         <div class="statistics-chart-wrap">
@@ -961,45 +1039,18 @@ class MenuController extends FeatureController {
                                             <div class="statistics-chart-empty" id="statistics-time-empty" hidden>Detailed history starts after your next completed match.</div>
                                         </div>
                                     </section>
-
                                     <div class="statistics-two-col">
                                         <section class="statistics-panel">
-                                            <div class="statistics-panel-head">
-                                                <div>
-                                                    <strong>Mass</strong>
-                                                    <span>Peak mass per match</span>
-                                                </div>
-                                            </div>
-                                            <div class="statistics-chart-wrap statistics-chart-small">
-                                                <canvas id="statistics-mass-chart" height="118"></canvas>
-                                            </div>
+                                            <div class="statistics-panel-head"><div><strong>Mass</strong><span>Peak mass per match</span></div></div>
+                                            <div class="statistics-chart-wrap statistics-chart-small"><canvas id="statistics-mass-chart" height="118"></canvas></div>
                                         </section>
-
                                         <section class="statistics-panel">
-                                            <div class="statistics-panel-head">
-                                                <div>
-                                                    <strong>Performance</strong>
-                                                    <span>From tracked matches</span>
-                                                </div>
-                                            </div>
-                                            <div class="statistics-detail-grid">
-                                                <div><span>Kills</span><strong id="statistics-kills">0</strong></div>
-                                                <div><span>Avg. kills</span><strong id="statistics-avg-kills">0</strong></div>
-                                                <div><span>Pellets</span><strong id="statistics-pellets">0</strong></div>
-                                                <div><span>Splits</span><strong id="statistics-splits">0</strong></div>
-                                                <div><span>Best place</span><strong id="statistics-best-position">—</strong></div>
-                                                <div><span>Avg. ping</span><strong id="statistics-average-ping">—</strong></div>
-                                            </div>
+                                            <div class="statistics-panel-head"><div><strong>Performance</strong><span>From tracked matches</span></div></div>
+                                            <div class="statistics-detail-grid">${perfStats.map(([label, id, val]) => `<div><span>${label}</span><strong id="${id}">${val}</strong></div>`).join('')}</div>
                                         </section>
                                     </div>
-
                                     <section class="statistics-panel">
-                                        <div class="statistics-panel-head">
-                                            <div>
-                                                <strong>Recent matches</strong>
-                                                <span>Your latest completed games</span>
-                                            </div>
-                                        </div>
+                                        <div class="statistics-panel-head"><div><strong>Recent matches</strong><span>Your latest completed games</span></div></div>
                                         <div class="statistics-matches" id="statistics-recent-matches"></div>
                                     </section>
                                 </div>
@@ -1012,43 +1063,7 @@ class MenuController extends FeatureController {
                                         <button type="button" class="modButton keybinds-reset-btn" id="sigmod-reset-keybinds" title="Restore all default keybindings">Reset Defaults</button>
                                     </div>
                                     <div id="sigmod-keybind-conflict-banner" class="keybind-conflict-banner" style="display: none;"></div>
-                                    <section class="settings-section">
-                                        <div class="settings-section-title">Actions</div>
-                                        <div class="settings-grid settings-grid-two">
-                                            <label class="macroRow settings-item"><span class="text">Rapid Feed</span><input id="modinput1" class="keybinding" name="rapidFeed" data-label="Rapid Feed" data-setting="macros.keys.rapidFeed" maxlength="1" placeholder="..."></label>
-                                            <label class="macroRow settings-item"><span class="flex align-center g-5"><span class="text">Respawn</span>${this.infoBtn('Press the assigned key to respawn your cell when your score is below 5.5k. Requires a Google login.', 'down')}</span><input id="modinput15" class="keybinding" name="respawn" data-label="Respawn" data-setting="macros.keys.respawn" maxlength="1" placeholder="..."></label>
-                                            <label class="macroRow settings-item"><span class="flex align-center g-5"><span class="text">Ping</span>${this.infoBtn('Sends a quick ping or opens the ping wheel to alert tag teammates of your location. You must be in a tag to use this keybind.')}</span><input id="modinput18" class="keybinding" name="ping" data-label="Ping" data-setting="macros.keys.ping" maxlength="1" placeholder="..."></label>
-                                        </div>
-                                    </section>
-                                    <section class="settings-section">
-                                        <div class="settings-section-title">Splits</div>
-                                        <div class="settings-grid settings-grid-two">
-                                            <label class="macroRow settings-item"><span class="text">Double Split</span><input id="modinput2" class="keybinding" name="splits.double" data-label="Double split" data-setting="macros.keys.splits.double" maxlength="1" placeholder="..."></label>
-                                            <label class="macroRow settings-item"><span class="text">Triple Split</span><input id="modinput3" class="keybinding" name="splits.triple" data-label="Triple split" data-setting="macros.keys.splits.triple" maxlength="1" placeholder="..."></label>
-                                            <label class="macroRow settings-item"><span class="text">Quad Split</span><input id="modinput4" class="keybinding" name="splits.quad" data-label="Quad split" data-setting="macros.keys.splits.quad" maxlength="1" placeholder="..."></label>
-                                            <div class="stats-line justify-sb settings-item"><span class="flex align-center g-5"><span>Double Trick</span>${this.infoBtn('Performs two quick splits with a timed delay, perfect for double splitting into a teammate or target.')}</span><input id="modinput13" class="keybinding" name="splits.doubleTrick" data-label="Double Trick" data-setting="macros.keys.splits.doubleTrick" maxlength="1" placeholder="..."></div>
-                                            <div class="stats-line justify-sb settings-item"><span class="flex align-center g-5"><span>Self Trick</span>${this.infoBtn('Performs four rapid splits with a timed delay, quickly splitting all pieces for a self trick split.')}</span><input id="modinput14" class="keybinding" name="splits.selfTrick" data-label="Self Trick" data-setting="macros.keys.splits.selfTrick" maxlength="1" placeholder="..."></div>
-                                        </div>
-                                    </section>
-                                    <section class="settings-section">
-                                        <div class="settings-section-title">Movement</div>
-                                        <div class="settings-grid settings-grid-two">
-                                            <label class="macroRow settings-item"><span class="text">Horizontal Line</span><input id="modinput5" class="keybinding" name="line.horizontal" data-label="Horizontal line" data-setting="macros.keys.line.horizontal" maxlength="1" placeholder="..."></label>
-                                            <label class="macroRow settings-item"><span class="text">Vertical Line</span><input id="modinput7" class="keybinding" name="line.vertical" data-label="Vertical line" data-setting="macros.keys.line.vertical" maxlength="1" placeholder="..."></label>
-                                            <label class="macroRow settings-item"><span class="flex align-center g-5"><span class="text">Fixed Line</span>${this.infoBtn('Freezes your aim position in place so your cell maintains a straight trajectory without following the mouse.')}</span><input id="modinput16" class="keybinding" name="line.fixed" data-label="Fixed line" data-setting="macros.keys.line.fixed" maxlength="1" placeholder="..."></label>
-                                        </div>
-                                    </section>
-                                    <section class="settings-section">
-                                        <div class="settings-section-title">Toggle keybinds</div>
-                                        <div class="settings-grid settings-grid-two">
-                                            <div class="stats-line justify-sb settings-item"><span>Toggle Menu</span><input id="modinput6" class="keybinding" name="toggle.menu" data-label="Toggle Menu" data-setting="macros.keys.toggle.menu" maxlength="1" placeholder="..."></div>
-                                            <div class="stats-line justify-sb settings-item"><span>Toggle Names</span><input id="modinput10" class="keybinding" name="toggle.names" data-label="Toggle Names" data-setting="macros.keys.toggle.names" maxlength="1" placeholder="..."></div>
-                                            <div class="stats-line justify-sb settings-item"><span>Toggle Skins</span><input id="modinput11" class="keybinding" name="toggle.skins" data-label="Toggle Skins" data-setting="macros.keys.toggle.skins" maxlength="1" placeholder="..."></div>
-                                            <div class="stats-line justify-sb settings-item"><span>Toggle Autorespawn</span><input id="modinput12" class="keybinding" name="toggle.autoRespawn" data-label="Toggle Autorespawn" data-setting="macros.keys.toggle.autoRespawn" maxlength="1" placeholder="..."></div>
-                                            <div class="stats-line justify-sb settings-item"><span>Toggle Party Panel</span><input id="modinput19" class="keybinding" name="toggle.party" data-label="Toggle Party Panel" data-setting="macros.keys.toggle.party" maxlength="1" placeholder="..."></div>
-                                            <div class="stats-line justify-sb settings-item"><span>Toggle HUD</span><input id="modinput20" class="keybinding" name="toggle.hud" data-label="Toggle HUD" data-setting="macros.keys.toggle.hud" maxlength="1" placeholder="..."></div>
-                                        </div>
-                                    </section>
+                                    ${macroSections.map(([title, rows]) => `<section class="settings-section"><div class="settings-section-title">${title}</div><div class="settings-grid settings-grid-two">${rows.map(([tag, label, id, name, dataLabel, path, info, infoPos]) => this.macroKeyRow(tag, label, id, name, dataLabel, path, info, infoPos)).join('')}</div></section>`).join('')}
                                 </div>
                             </section>
 
@@ -1111,27 +1126,17 @@ class MenuController extends FeatureController {
                                 <div class="settings-page">
                                     <section class="settings-section">
                                         <div class="settings-section-title">Colors</div>
-                                        <div class="settings-grid settings-grid-two">
-                                            <div class="justify-sb w-100 settings-item"><span class="text">Map</span><div id="mapColor"></div></div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text">Border</span><div id="borderColor"></div></div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text" title="Does not work with jelly physics">Food</span><div id="foodColor"></div></div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text" title="Does not work with jelly physics">Cells</span><div id="cellColor"></div></div>
-                                        </div>
+                                        <div class="settings-grid settings-grid-two">${gameColors.map(([label, id, title]) => `<div class="justify-sb w-100 settings-item"><span class="text"${title ? ` title="${title}"` : ''}>${label}</span><div id="${id}"></div></div>`).join('')}</div>
                                     </section>
                                     <section class="settings-section">
                                         <div class="settings-section-title">Images</div>
-                                        <div class="settings-grid settings-grid-two">
-                                            <div class="justify-sb w-100 settings-item"><span class="text">Map Image</span><button type="button" class="btn select-btn" id="mapImageSelect" aria-label="Select map image"></button></div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text">Virus Image</span><button type="button" class="btn select-btn" id="virusImageSelect" aria-label="Select virus image"></button></div>
-                                        </div>
+                                        <div class="settings-grid settings-grid-two">${gameImages.map(([label, id, aria]) => `<div class="justify-sb w-100 settings-item"><span class="text">${label}</span><button type="button" class="btn select-btn" id="${id}" aria-label="${aria}"></button></div>`).join('')}</div>
                                     </section>
                                     <section class="settings-section">
                                         <div class="settings-section-title">Skins</div>
                                         <div class="settings-grid settings-grid-two">
                                             <div class="justify-sb w-100 settings-item"><span class="text">Replace Skins</span><button type="button" class="btn select-btn" id="skinReplaceSelect" aria-label="Select skin replacement"></button></div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text">Skins</span>${this.checkboxHtml('mod-showSkins')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text" title="Matches the listed bot names exactly.">Only show bot skins (SigFixes)</span>${this.checkboxHtml('botSkinsOnly', 'game.botSkinsOnly')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text" title="Keeps your own cell skins visible when bot-only skins are enabled.">Also show my own skin</span>${this.checkboxHtml('showOwnSkinWithBots', 'game.showOwnSkinWithBots')}</div>
+                                            ${gameSkins.map(([label, id, path, title]) => this.settingToggleRow(label, id, path, { textClass: 'text', title })).join('')}
                                         </div>
                                     </section>
                                 </div>
@@ -1143,10 +1148,7 @@ class MenuController extends FeatureController {
                                         <div class="settings-section-title">Display</div>
                                         <div class="settings-grid">
                                             <div class="justify-sb w-100 settings-item"><span class="text">Font</span><div id="font-select-container"></div></div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text">Names</span>${this.checkboxHtml('mod-showNames')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span class="text" title="Your real name is still visible to other players.">Hide my name for me</span>${this.checkboxHtml('hideOwnName', 'game.hideOwnName')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span title="Long nicknames will be shorten on the leaderboard & ingame">Shorten names</span>${this.checkboxHtml('shortenNames', 'game.shortenNames')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span>Text outlines & shadows</span>${this.checkboxHtml('removeOutlines', 'game.removeOutlines')}</div>
+                                            ${nameToggles.map(([label, id, path, opts]) => this.settingToggleRow(label, id, path, opts)).join('')}
                                         </div>
                                     </section>
                                     <section class="settings-section">
@@ -1166,25 +1168,11 @@ class MenuController extends FeatureController {
                                         <div class="name-color-preview" id="nameColorPreview" aria-label="Name color preview">
                                             <span class="name-color-preview-text">Your name</span>
                                         </div>
-                                        <div class="name-color-mode-panel" id="name-color-panel-solid" role="tabpanel" data-name-color-panel="solid">
-                                            <div class="name-color-item">
-                                                <span>Name color</span>
-                                                <input type="color" value="#ffffff" id="nameColor" class="colorInput" data-setting="game.name.color">
-                                                <code class="name-color-value" data-name-color-value="game.name.color">#FFFFFF</code>
-                                            </div>
-                                        </div>
+                                        <div class="name-color-mode-panel" id="name-color-panel-solid" role="tabpanel" data-name-color-panel="solid">${nameColorItem('Name color', 'nameColor', 'game.name.color')}</div>
                                         <div class="name-color-mode-panel" id="name-color-panel-gradient" role="tabpanel" data-name-color-panel="gradient">
                                             <div class="settings-grid settings-grid-two">
-                                                <div class="name-color-item">
-                                                    <span>Gradient start</span>
-                                                    <input type="color" value="#ffffff" id="gradientNameColor1" class="colorInput" data-setting="game.name.gradient.left">
-                                                    <code class="name-color-value" data-name-color-value="game.name.gradient.left">#FFFFFF</code>
-                                                </div>
-                                                <div class="name-color-item">
-                                                    <span>Gradient end</span>
-                                                    <input type="color" value="#ffffff" id="gradientNameColor2" class="colorInput" data-setting="game.name.gradient.right">
-                                                    <code class="name-color-value" data-name-color-value="game.name.gradient.right">#FFFFFF</code>
-                                                </div>
+                                                ${nameColorItem('Gradient start', 'gradientNameColor1', 'game.name.gradient.left')}
+                                                ${nameColorItem('Gradient end', 'gradientNameColor2', 'game.name.gradient.right')}
                                             </div>
                                         </div>
                                     </section>
@@ -1221,13 +1209,8 @@ class MenuController extends FeatureController {
                                     <section class="settings-section">
                                         <div class="settings-section-title">Menu</div>
                                         <div class="settings-grid">
-                                            <div class="justify-sb w-100 settings-item"><span>Input border radius</span><div class="centerXY g-10" style="width: 40%"><button type="button" id="reset_input_radius" class="resetButton">${icon('reset', 18)}</button><input type="range" class="modSlider" id="theme-inputBorderRadius" min="0" max="20" step="2" data-setting="themes.inputBorderRadius" data-pixels></div></div>
-                                            <div class="justify-sb w-100 settings-item"><span>Menu border radius</span><div class="centerXY g-10" style="width: 40%"><button type="button" id="reset_menu_radius" class="resetButton">${icon('reset', 18)}</button><input type="range" class="modSlider" id="theme-menuBorderRadius" min="0" max="50" step="2" data-setting="themes.menuBorderRadius" data-pixels></div></div>
-                                            <div class="justify-sb w-100 settings-item"><span>Input border</span>${this.checkboxHtml('theme-inputBorder', 'themes.inputBorder', '1px', '0px')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span>Hide Discord Button</span>${this.checkboxHtml('hideDiscordBtns', 'themes.hideDiscordBtns')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span>Hide Language Buttons</span>${this.checkboxHtml('hideLangs', 'themes.hideLangs')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span title="Blocks Google Ads, DoubleClick, Tag Manager & Analytics">Hide Ads & Trackers</span>${this.checkboxHtml('hideAds', 'themes.hideAds')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span>Show promotions</span>${this.checkboxHtml('showPromotions', 'themes.showPromotions')}</div>
+                                            ${radiusSliders.map(([label, resetId, id, min, max, step, path]) => `<div class="justify-sb w-100 settings-item"><span>${label}</span><div class="centerXY g-10" style="width: 40%"><button type="button" id="${resetId}" class="resetButton">${icon('reset', 18)}</button><input type="range" class="modSlider" id="${id}" min="${min}" max="${max}" step="${step}" data-setting="${path}" data-pixels></div></div>`).join('')}
+                                            ${menuToggles.map(([label, id, path, opts]) => this.settingToggleRow(label, id, path, opts)).join('')}
                                         </div>
                                     </section>
                                     <section class="settings-section">
@@ -1236,9 +1219,9 @@ class MenuController extends FeatureController {
                                             <div class="justify-sb w-100 settings-item"><span class="text">Death screen Position</span><select id="deathScreenPos" class="form-control" data-setting="settings.deathScreenPos" style="width: 30%"><option value="center">Center</option><option value="left">Left</option><option value="right">Right</option><option value="top">Top</option><option value="bottom">Bottom</option></select></div>
                                             <div class="justify-sb w-100 settings-item">${this.checkRowInline('Play timer', 'playTimerToggle', 'settings.playTimer')}</div>
                                             <div class="justify-sb w-100 settings-item">${this.checkRowInline('Mouse tracker', 'mouseTrackerToggle', 'settings.mouseTracker')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span>Challenges on deathscreen</span>${this.checkboxHtml('showChallenges', 'settings.showChallenges')}</div>
-                                            <div class="justify-sb w-100 settings-item"><span>Remove shop popup</span>${this.checkboxHtml('removeShopPopup', 'settings.removeShopPopup')}</div>
-                                            <div class="settings-item justify-sb" data-sigmod-localize=""><span class="text">Chat</span><div class="modCheckbox"><input id="sigmod-chat-enabled" type="checkbox" data-setting="chat.enabled"><label class="cbx" for="sigmod-chat-enabled"></label></div></div>
+                                            ${this.settingToggleRow('Challenges on deathscreen', 'showChallenges', 'settings.showChallenges')}
+                                            ${this.settingToggleRow('Remove shop popup', 'removeShopPopup', 'settings.removeShopPopup')}
+                                            <div class="settings-item justify-sb" data-sigmod-localize=""><span class="text">Chat</span>${this.checkboxHtml('sigmod-chat-enabled', 'chat.enabled')}</div>
                                         </div>
                                     </section>
                                 </div>
@@ -1250,16 +1233,11 @@ class MenuController extends FeatureController {
                                         <div class="settings-section-title">Keybindings</div>
                                         <div class="settings-grid">
                                             <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2">
-                                                    <span>Send location</span>
-                                                    <span class="modDescText">Send your current position to chat.</span>
-                                                </div>
+                                                <div class="f-column g-2"><span>Send location</span><span class="modDescText">Send your current position to chat.</span></div>
                                                 <input class="keybinding" id="chat-location-key" data-setting="macros.keys.location" data-label="Send location" type="text" placeholder="..." aria-label="Send location keybind" readonly="true" autocomplete="off">
                                             </div>
                                             <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2">
-                                                    <span>Show / Hide chat</span>
-                                                </div>
+                                                <div class="f-column g-2"><span>Show / Hide chat</span></div>
                                                 <input class="keybinding" id="chat-toggle-key" data-setting="macros.keys.toggle.chat" data-label="Toggle chat" type="text" placeholder="..." aria-label="Show or hide chat keybind" readonly="true" autocomplete="off">
                                             </div>
                                         </div>
@@ -1267,51 +1245,16 @@ class MenuController extends FeatureController {
                                     <section class="settings-section">
                                         <div class="settings-section-title">Messages & behavior</div>
                                         <div class="settings-grid">
+                                            ${chatToggles.map(([label, id]) => this.settingToggleRow(label, id, '', { rowClass: 'settings-item chat-menu-row', wrapClass: 'f-column g-2' })).join('')}
                                             <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2"><span>Show timestamps</span></div>
-                                                ${this.checkboxHtml('showChatTime')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2"><span>Use name colors</span></div>
-                                                ${this.checkboxHtml('showNameColors')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2"><span>Show Main / Party tabs</span></div>
-                                                ${this.checkboxHtml('showPartyMain')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2"><span>Blur party tag</span></div>
-                                                ${this.checkboxHtml('blurTag')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2"><span>Compact chat</span></div>
-                                                ${this.checkboxHtml('compactChat')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <div class="f-column g-2">
-                                                    <span>Location message</span>
-                                                    <span class="modDescText">Use {pos} where the position should appear.</span>
-                                                </div>
+                                                <div class="f-column g-2"><span>Location message</span><span class="modDescText">Use {pos} where the position should appear.</span></div>
                                                 <input class="form-control" id="locationText" type="text" placeholder="{pos}" autocomplete="off">
                                             </div>
                                         </div>
                                     </section>
                                     <section class="settings-section">
                                         <div class="settings-section-title">Colors</div>
-                                        <div class="chat-menu-colors">
-                                            <div class="chat-menu-color">
-                                                <span>Text</span>
-                                                <div id="chatTextColor"><input class="colorInput" id="chatTextColorInput" type="color"></div>
-                                            </div>
-                                            <div class="chat-menu-color">
-                                                <span>Background</span>
-                                                <div id="chatBackground"><input class="colorInput" id="chatBackgroundInput" type="color"></div>
-                                            </div>
-                                            <div class="chat-menu-color">
-                                                <span>Accent</span>
-                                                <div id="chatThemeChanger"><input class="colorInput" id="chatThemeColorInput" type="color"></div>
-                                            </div>
-                                        </div>
+                                        <div class="chat-menu-colors">${chatColors.map(([label, id, inputId]) => `<div class="chat-menu-color"><span>${label}</span><div id="${id}"><input class="colorInput" id="${inputId}" type="color"></div></div>`).join('')}</div>
                                     </section>
                                 </div>
                             </section>
@@ -1335,50 +1278,8 @@ class MenuController extends FeatureController {
                                     <section class="settings-section">
                                         <div class="settings-section-title">Party panel</div>
                                         <div class="settings-grid">
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Show party panel</span>
-                                                ${this.checkboxHtml('showPartyPanel', 'settings.showPartyPanel')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Blur party tag</span>
-                                                ${this.checkboxHtml('party-blurTag', 'chat.blurTag')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Compact layout</span>
-                                                ${this.checkboxHtml('partyCompact', 'settings.partyCompact')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Highlight myself</span>
-                                                ${this.checkboxHtml('partyHighlightSelf', 'settings.partyHighlightSelf')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Panel scale</span>
-                                                <div class="centerXY g-10" style="min-width: 170px;">
-                                                    <span class="mod_badge" id="partyScaleText">1.00x</span>
-                                                    <input type="range" class="modSlider" id="partyScale" min="0.5" max="2" step="0.05" data-setting="settings.partyScale" data-number style="width: 120px;">
-                                                </div>
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Max width</span>
-                                                <div class="centerXY g-10" style="min-width: 170px;">
-                                                    <span class="mod_badge" id="partyMaxWidthText">240px</span>
-                                                    <input type="range" class="modSlider" id="partyMaxWidth" min="120" max="600" step="10" data-setting="settings.partyMaxWidth" data-number style="width: 120px;">
-                                                </div>
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Ping duration</span>
-                                                <div class="centerXY g-10" style="min-width: 170px;">
-                                                    <span class="mod_badge" id="pingDurationText">2.0s</span>
-                                                    <input type="range" class="modSlider" id="pingDuration" min="500" max="15000" step="500" data-setting="settings.pingDuration" data-number style="width: 120px;">
-                                                </div>
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Max visible members</span>
-                                                <div class="centerXY g-10" style="min-width: 170px;">
-                                                    <span class="mod_badge" id="partyMaxMembersText">10</span>
-                                                    <input type="range" class="modSlider" id="partyMaxMembers" min="3" max="30" step="1" data-setting="settings.partyMaxMembers" data-number style="width: 120px;">
-                                                </div>
-                                            </div>
+                                            ${partyMainToggles.map(([label, id, path]) => this.settingToggleRow(label, id, path, { rowClass: 'settings-item chat-menu-row', textClass: 'text' })).join('')}
+                                            ${partyMainSliders.map((args) => this.partySliderRow(...args)).join('')}
                                             <div class="settings-item chat-menu-row">
                                                 <span class="text">Sort members by</span>
                                                 <div class="centerXY" style="min-width: 170px;">
@@ -1393,61 +1294,12 @@ class MenuController extends FeatureController {
                                     </section>
                                     <section class="settings-section">
                                         <div class="settings-section-title">Display elements</div>
-                                        <div class="settings-grid">
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Skin avatars &amp; colors</span>
-                                                ${this.checkboxHtml('partyShowSkins', 'settings.partyShowSkins')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Member scores</span>
-                                                ${this.checkboxHtml('partyShowScores', 'settings.partyShowScores')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Tag index badges</span>
-                                                ${this.checkboxHtml('partyShowIndexes', 'settings.partyShowIndexes')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Panel header</span>
-                                                ${this.checkboxHtml('partyShowHeader', 'settings.partyShowHeader')}
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Member ping status</span>
-                                                ${this.checkboxHtml('partyShowPing', 'settings.partyShowPing')}
-                                            </div>
-                                        </div>
+                                        <div class="settings-grid">${partyDisplayToggles.map(([label, id, path]) => this.settingToggleRow(label, id, path, { rowClass: 'settings-item chat-menu-row', textClass: 'text' })).join('')}</div>
                                     </section>
                                     <section class="settings-section">
                                         <div class="settings-section-title">Appearance &amp; styling</div>
-                                        <div class="settings-grid">
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Corner radius</span>
-                                                <div class="centerXY g-10" style="min-width: 170px;">
-                                                    <span class="mod_badge" id="partyBorderRadiusText">6px</span>
-                                                    <input type="range" class="modSlider" id="partyBorderRadius" min="0" max="20" step="1" data-setting="settings.partyBorderRadius" data-number style="width: 120px;">
-                                                </div>
-                                            </div>
-                                            <div class="settings-item chat-menu-row">
-                                                <span class="text">Backdrop blur</span>
-                                                <div class="centerXY g-10" style="min-width: 170px;">
-                                                    <span class="mod_badge" id="partyBlurText">0px</span>
-                                                    <input type="range" class="modSlider" id="partyBlur" min="0" max="20" step="1" data-setting="settings.partyBlur" data-number style="width: 120px;">
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div class="chat-menu-colors" style="margin-top: 10px;">
-                                            <div class="chat-menu-color">
-                                                <span>Background</span>
-                                                <div id="partyBgColor"></div>
-                                            </div>
-                                            <div class="chat-menu-color">
-                                                <span>Text</span>
-                                                <div id="partyTextColor"></div>
-                                            </div>
-                                            <div class="chat-menu-color">
-                                                <span>Border</span>
-                                                <div id="partyBorderColor"></div>
-                                            </div>
-                                        </div>
+                                        <div class="settings-grid">${partyStyleSliders.map((args) => this.partySliderRow(...args)).join('')}</div>
+                                        <div class="chat-menu-colors" style="margin-top: 10px;">${partyColors.map(([label, id]) => `<div class="chat-menu-color"><span>${label}</span><div id="${id}"></div></div>`).join('')}</div>
                                     </section>
                                 </div>
                             </section>
@@ -1459,41 +1311,18 @@ class MenuController extends FeatureController {
                                             <div class="settings-actions-heading"><span class="settings-actions-title">Settings</span></div>
                                             <div class="settings-scope-row" data-scope-row="reset">
                                                 <span class="settings-scope-title">Reset</span>
-                                                <div class="settings-scope-options">
-                                                    <button class="settings-scope-option active" data-scope="game" type="button">Game</button>
-                                                    <button class="settings-scope-option active" data-scope="sigmod" type="button">SigMod</button>
-                                                    <button class="settings-scope-option" data-scope="sigfix" type="button" hidden>SigFixes</button>
-                                                </div>
-                                                <button class="settings-icon-action" id="resetSettings" type="button" title="Reset selected settings" aria-label="Reset selected settings">
-                                                    ${icon('reset', 18)}
-                                                </button>
+                                                <div class="settings-scope-options">${scopeButtons}</div>
+                                                <button class="settings-icon-action" id="resetSettings" type="button" title="Reset selected settings" aria-label="Reset selected settings">${icon('reset', 18)}</button>
                                             </div>
                                             <div class="settings-scope-row" data-scope-row="backup">
                                                 <span class="settings-scope-title">Backup</span>
-                                                <div class="settings-scope-options">
-                                                    <button class="settings-scope-option active" data-scope="game" type="button">Game</button>
-                                                    <button class="settings-scope-option active" data-scope="sigmod" type="button">SigMod</button>
-                                                    <button class="settings-scope-option" data-scope="sigfix" type="button" hidden>SigFixes</button>
-                                                </div>
+                                                <div class="settings-scope-options">${scopeButtons}</div>
                                                 <div class="settings-icon-actions">
-                                                    <button class="modButton" id="exportSettings" type="button" title="Export selected settings" aria-label="Export selected settings">
-                                                        Export
-                                                    </button>
-                                                    <button class="modButton" id="importSettings" type="button" title="Import settings from a backup file" aria-label="Import settings from a backup file">
-                                                        Import
-                                                    </button>
+                                                    <button class="modButton" id="exportSettings" type="button" title="Export selected settings" aria-label="Export selected settings">Export</button>
+                                                    <button class="modButton" id="importSettings" type="button" title="Import settings from a backup file" aria-label="Import settings from a backup file">Import</button>
                                                 </div>
                                                 <input id="settingsImportFile" type="file" accept="application/json,.json" hidden>
                                             </div>
-                                        </div>
-                                    </section>
-                                    <section class="settings-section analytics-section">
-                                        <div class="analytics-row">
-                                            <div class="analytics-copy">
-                                                <span class="analytics-title">Analytics</span>
-                                                <span class="analytics-description">Helps improve SigMod</span>
-                                            </div>
-                                            ${this.checkboxHtml('analyticsEnabled', 'analytics', 'on', 'off')}
                                         </div>
                                     </section>
                                 </div>
@@ -1505,15 +1334,7 @@ class MenuController extends FeatureController {
                                     <span>SigMod V<span id="sigmod-version">${BUILD.release}</span> by Cursed</span>
                                 </div>
                                 <span>Thanks to</span>
-                                <ul class="brand_credits">
-                                    <li>Jb</li>
-                                    <li>Black</li>
-                                    <li>8y8x</li>
-                                    <li>Dreamz</li>
-                                    <li>Ultra</li>
-                                    <li>Xaris</li>
-                                    <li>Benzofury</li>
-                                </ul>
+                                <ul class="brand_credits">${credits.map((name) => `<li>${name}</li>`).join('')}</ul>
                                 <p>for contributing to the mod's evolution into what it is today.</p>
                                 <div class="sigmod-community">
                                     <div class="community-header">Community</div>
@@ -1523,9 +1344,7 @@ class MenuController extends FeatureController {
                                                 <path d="M19.4566 5.35132C21.7154 8.83814 22.8309 12.7712 22.4139 17.299C22.4121 17.3182 22.4026 17.3358 22.3876 17.3473C20.6771 18.666 19.0199 19.4663 17.3859 19.9971C17.3732 20.0011 17.3596 20.0009 17.347 19.9964C17.3344 19.992 17.3234 19.9835 17.3156 19.9721C16.9382 19.4207 16.5952 18.8393 16.2947 18.2287C16.2774 18.1928 16.2932 18.1495 16.3287 18.1353C16.8734 17.9198 17.3914 17.6615 17.8896 17.3557C17.9289 17.3316 17.9314 17.2725 17.8951 17.2442C17.7894 17.1617 17.6846 17.0751 17.5844 16.9885C17.5656 16.9725 17.5404 16.9693 17.5191 16.9801C14.2844 18.5484 10.7409 18.5484 7.46792 16.9801C7.44667 16.9701 7.42142 16.9735 7.40317 16.9893C7.30317 17.0759 7.19817 17.1617 7.09342 17.2442C7.05717 17.2725 7.06017 17.3316 7.09967 17.3557C7.59792 17.6557 8.11592 17.9198 8.65991 18.1363C8.69517 18.1505 8.71192 18.1928 8.69442 18.2287C8.40042 18.8401 8.05742 19.4215 7.67292 19.9729C7.65617 19.9952 7.62867 20.0055 7.60267 19.9971C5.97642 19.4663 4.31917 18.666 2.60868 17.3473C2.59443 17.3358 2.58418 17.3174 2.58268 17.2982C2.23418 13.3817 2.94442 9.41613 5.53717 5.35053C5.54342 5.33977 5.55292 5.33137 5.56392 5.32638C6.83967 4.71165 8.20642 4.25939 9.63491 4.00111C9.66091 3.99691 9.68691 4.00951 9.70041 4.03365C9.87691 4.36176 10.0787 4.78252 10.2152 5.12637C11.7209 4.88489 13.2502 4.88489 14.7874 5.12637C14.9239 4.78987 15.1187 4.36176 15.2944 4.03365C15.3007 4.02167 15.3104 4.01208 15.3221 4.00623C15.3339 4.00039 15.3471 3.99859 15.3599 4.00111C16.7892 4.26018 18.1559 4.71244 19.4306 5.32638C19.4419 5.33137 19.4511 5.33977 19.4566 5.35132ZM10.9807 12.798C10.9964 11.6401 10.1924 10.6821 9.18316 10.6821C8.18217 10.6821 7.38592 11.6317 7.38592 12.798C7.38592 13.9639 8.19792 14.9136 9.18316 14.9136C10.1844 14.9136 10.9807 13.9639 10.9807 12.798ZM17.6261 12.798C17.6419 11.6401 16.8379 10.6821 15.8289 10.6821C14.8277 10.6821 14.0314 11.6317 14.0314 12.798C14.0314 13.9639 14.8434 14.9136 15.8289 14.9136C16.8379 14.9136 17.6261 13.9639 17.6261 12.798Z" fill="currentColor"></path>
                                             </svg>
                                         </div>
-                                        <div class="community-discord">
-                                            <a href="https://dsc.gg/sigmodz" target="_blank">dsc.gg/sigmodz</a>
-                                        </div>
+                                        <div class="community-discord"><a href="https://dsc.gg/sigmodz" target="_blank">dsc.gg/sigmodz</a></div>
                                     </div>
                                 </div>
                                 <div>Install <a href="https://greasyfork.org/scripts/483587-sigmally-fixes-v2" target="_blank">Sigmally Fixes</a> for better performance!</div>
@@ -1600,6 +1419,20 @@ class MenuController extends FeatureController {
         const setting = path ? ` data-setting="${path}"` : '';
         const values = checkedValue ? ` data-checked-value="${checkedValue}" data-unchecked-value="${uncheckedValue}"` : '';
         return `<div class="modCheckbox"><input id="${id}" type="checkbox"${setting}${values}><label class="cbx" for="${id}"></label></div>`;
+    }
+    macroKeyRow(tag, label, id, name, dataLabel, path, info = '', infoPos = 'up') {
+        const rowClass = tag === 'label' ? 'macroRow settings-item' : 'stats-line justify-sb settings-item';
+        const labelSpan = tag === 'label' ? `<span class="text">${label}</span>` : `<span>${label}</span>`;
+        const titleHtml = info ? `<span class="flex align-center g-5">${labelSpan}${this.infoBtn(info, infoPos)}</span>` : labelSpan;
+        return `<${tag} class="${rowClass}">${titleHtml}<input id="${id}" class="keybinding" name="${name}" data-label="${dataLabel}" data-setting="${path}" maxlength="1" placeholder="..."></${tag}>`;
+    }
+    settingToggleRow(label, id, path = '', { rowClass = 'justify-sb w-100 settings-item', textClass = '', title = '', wrapClass = '', checkedValue = '', uncheckedValue = '' } = {}) {
+        const attrs = `${textClass ? ` class="${textClass}"` : ''}${title ? ` title="${title}"` : ''}`;
+        const labelHtml = wrapClass ? `<div class="${wrapClass}"><span${attrs}>${label}</span></div>` : `<span${attrs}>${label}</span>`;
+        return `<div class="${rowClass}">${labelHtml}${this.checkboxHtml(id, path, checkedValue, uncheckedValue)}</div>`;
+    }
+    partySliderRow(label, id, path, min, max, step, badgeId, badgeText) {
+        return `<div class="settings-item chat-menu-row"><span class="text">${label}</span><div class="centerXY g-10" style="min-width: 170px;"><span class="mod_badge" id="${badgeId}">${badgeText}</span><input type="range" class="modSlider" id="${id}" min="${min}" max="${max}" step="${step}" data-setting="${path}" data-number style="width: 120px;"></div></div>`;
     }
     checkRowInline(label, id, path = '', checkedValue = '', uncheckedValue = '') {
         const setting = path ? ` data-setting="${path}"` : '';
@@ -2793,8 +2626,6 @@ class MouseBindingEditor {
                 return row;
             })
         );
-        if (title) title.textContent = this.mouseButtonLabel(this.activeMouseButton);
-        if (select instanceof HTMLSelectElement) select.value = action ?? '';
         if (actionLabel && this.activeMouseButton > 4) extra.setAttribute('data-active-action', actionLabel);
     }
 }
@@ -3840,9 +3671,6 @@ class SettingsPorter {
     updateKeybindingConflicts() {
         return this.menu.keybinds.updateKeybindingConflicts();
     }
-    renderMouseBindingEditor() {
-        return this.menu.renderMouseBindingEditor();
-    }
     readStoredSettings(key) {
         const value = readLocalJson(key, null);
         return isObject(value) ? value : null;
@@ -4057,7 +3885,7 @@ class SettingsPorter {
         this.updateMacroSpeedLabel();
         this.updatePartySliderLabels();
         this.updateKeybindingConflicts();
-        this.renderMouseBindingEditor();
+        this.menu.mouseBinder.renderMouseBindingEditor();
     }
     readGameSettings() {
         const value = readLocalJson(STORAGE.gameSettings, {});
@@ -4740,296 +4568,6 @@ class GameSettingsController extends FeatureController {
         );
     }
 }
-class GradientEditor {
-    constructor(app, resources, getEditor, onUpdatePreview) {
-        this.app = app;
-        this.resources = resources;
-        this.getEditor = typeof getEditor === 'function' ? getEditor : () => null;
-        this.onUpdatePreview = typeof onUpdatePreview === 'function' ? onUpdatePreview : () => {};
-        this.gradientStops = [
-            { color: '#0b1020', position: 0 },
-            { color: '#274c77', position: 52 },
-            { color: '#7b2cbf', position: 100 },
-        ];
-        this.editorPickers = new Map();
-        this.editorColorInputs = new Map();
-        this.editorAlwan = null;
-        this.gradientDrag = null;
-    }
-    get editor() {
-        return this.getEditor();
-    }
-    value(id) {
-        const element = this.editor?.querySelector(`#${id}`);
-        const input =
-            element instanceof HTMLInputElement || element instanceof HTMLSelectElement ? element : this.editorColorInputs.get(id);
-        return input instanceof HTMLInputElement || input instanceof HTMLSelectElement ? input.value : '';
-    }
-    syncGradientStopInputs() {
-        if (!this.editor) return;
-        for (const input of this.editor.querySelectorAll('[data-gradient-stop-color]')) {
-            if (!(input instanceof HTMLInputElement)) continue;
-            const index = Number(input.dataset.gradientStopColor);
-            if (!this.gradientStops[index]) continue;
-            if (/^#[0-9a-f]{6}$/i.test(input.value)) this.gradientStops[index].color = input.value;
-        }
-        for (const input of this.editor.querySelectorAll('[data-gradient-stop-position]')) {
-            if (!(input instanceof HTMLInputElement)) continue;
-            const index = Number(input.dataset.gradientStopPosition);
-            if (!this.gradientStops[index]) continue;
-            this.gradientStops[index].position = clamp(Number(input.value) || 0, 0, 100);
-        }
-    }
-    renderGradientStops() {
-        if (!this.editor) return;
-        this.destroyGradientStopPickers();
-        const list = this.editor.querySelector('#theme-gradient-stop-list');
-        const layer = this.editor.querySelector('#theme-gradient-marker-layer');
-        if (!(list instanceof HTMLElement) || !(layer instanceof HTMLElement)) return;
-        list.replaceChildren();
-        layer.replaceChildren();
-        this.gradientStops.forEach((stop, index) => {
-            const marker = createElement('button', {
-                className: 'theme-gradient-marker',
-                attributes: {
-                    type: 'button',
-                    'data-gradient-marker': index,
-                    'aria-label': `Gradient stop ${index + 1}`,
-                },
-            });
-            marker.style.left = `${clamp(stop.position, 0, 100)}%`;
-            marker.style.background = stop.color;
-            layer.append(marker);
-            const row = createElement('div', {
-                className: 'theme-gradient-stop-row',
-            });
-            const number = createElement('span', {
-                className: 'theme-gradient-stop-number',
-                text: String(index + 1),
-            });
-            const color = createElement('input', {
-                className: 'theme-gradient-color-input',
-                attributes: {
-                    id: `theme-gradient-color-${index}`,
-                    type: 'color',
-                    value: stop.color,
-                    'data-gradient-stop-color': index,
-                    'aria-label':
-                        this.app.i18n?.message('Color for gradient stop {index}', { index: index + 1 }) ??
-                        `Color for gradient stop ${index + 1}`,
-                },
-            });
-            color.value = stop.color;
-            const position = createElement('input', {
-                className: 'form-control theme-gradient-position',
-                attributes: {
-                    type: 'number',
-                    min: '0',
-                    max: '100',
-                    step: '1',
-                    value: Math.round(stop.position),
-                    'data-gradient-stop-position': index,
-                    'aria-label':
-                        this.app.i18n?.message('Position for gradient stop {index}', { index: index + 1 }) ??
-                        `Position for gradient stop ${index + 1}`,
-                },
-            });
-            position.value = String(Math.round(stop.position));
-            const suffix = createElement('span', {
-                className: 'theme-gradient-percent',
-                text: '%',
-            });
-            const remove = createElement('button', {
-                className: 'theme-gradient-remove',
-                icon: 'trash',
-                iconSize: 12,
-                attributes: {
-                    type: 'button',
-                    'data-remove-gradient-stop': index,
-                    'aria-label':
-                        this.app.i18n?.message('Remove gradient stop {index}', { index: index + 1 }) ?? `Remove gradient stop ${index + 1}`,
-                },
-            });
-            if (this.gradientStops.length <= 2) remove.disabled = true;
-            row.append(number, color, position, suffix, remove);
-            list.append(row);
-        });
-        if (this.editorAlwan) this.upgradeGradientStopPickers();
-        this.onUpdatePreview();
-    }
-    addGradientStop() {
-        if (this.gradientStops.length >= 6) {
-            const hint = this.editor?.querySelector('#theme-editor-hint');
-            if (hint) {
-                hint.textContent = this.app.i18n?.message('A gradient can have up to 6 stops.') ?? 'A gradient can have up to 6 stops.';
-                hint.classList.add('is-error');
-            }
-            return;
-        }
-        const sorted = [...this.gradientStops].sort((a, b) => a.position - b.position);
-        let bestStart = 0;
-        let bestEnd = 100;
-        let gap = -1;
-        for (let index = 0; index < sorted.length - 1; index += 1) {
-            const currentGap = sorted[index + 1].position - sorted[index].position;
-            if (currentGap > gap) {
-                gap = currentGap;
-                bestStart = sorted[index].position;
-                bestEnd = sorted[index + 1].position;
-            }
-        }
-        const position = Math.round((bestStart + bestEnd) / 2);
-        let before = sorted[0];
-        for (const stop of sorted) {
-            if (stop.position <= position) before = stop;
-        }
-        this.gradientStops.push({
-            color: before?.color || '#ffffff',
-            position,
-        });
-        this.renderGradientStops();
-    }
-    removeGradientStop(index) {
-        if (this.gradientStops.length <= 2 || !this.gradientStops[index]) return;
-        this.gradientStops.splice(index, 1);
-        this.renderGradientStops();
-    }
-    setupGradientDrag() {
-        if (!this.editor) return;
-        this.resources.listen(this.editor, 'pointerdown', (event) => {
-            const marker = event.target instanceof Element ? event.target.closest('[data-gradient-marker]') : null;
-            if (!(marker instanceof HTMLElement)) return;
-            const track = this.editor?.querySelector('#theme-gradient-stop-track');
-            if (!(track instanceof HTMLElement)) return;
-            event.preventDefault();
-            const index = Number(marker.dataset.gradientMarker);
-            if (!this.gradientStops[index]) return;
-            this.gradientDrag = {
-                index,
-                pointerId: event.pointerId,
-                track,
-            };
-            marker.setPointerCapture?.(event.pointerId);
-            this.updateGradientDrag(event);
-        });
-        this.resources.listen(window, 'pointermove', (event) => {
-            if (!this.gradientDrag || event.pointerId !== this.gradientDrag.pointerId) return;
-            this.updateGradientDrag(event);
-        });
-        const end = (event) => {
-            if (!this.gradientDrag || event.pointerId !== this.gradientDrag.pointerId) return;
-            this.gradientDrag = null;
-        };
-        this.resources.listen(window, 'pointerup', end);
-        this.resources.listen(window, 'pointercancel', end);
-    }
-    updateGradientDrag(event) {
-        const drag = this.gradientDrag;
-        if (!drag || !this.gradientStops[drag.index]) return;
-        const rect = drag.track.getBoundingClientRect();
-        if (rect.width <= 0) return;
-        const position = clamp(((event.clientX - rect.left) / rect.width) * 100, 0, 100);
-        this.gradientStops[drag.index].position = Math.round(position);
-        const positionInput = this.editor?.querySelector(`[data-gradient-stop-position="${drag.index}"]`);
-        if (positionInput instanceof HTMLInputElement) positionInput.value = String(Math.round(position));
-        this.onUpdatePreview();
-    }
-    destroyGradientStopPickers() {
-        for (const [key, picker] of [...this.editorPickers]) {
-            if (!String(key).startsWith('stop:')) continue;
-            if (typeof picker?.destroy === 'function') picker.destroy();
-            this.editorPickers.delete(key);
-        }
-    }
-    destroyEditorPickers() {
-        for (const picker of this.editorPickers.values()) {
-            if (typeof picker?.destroy === 'function') picker.destroy();
-        }
-        this.editorPickers.clear();
-        this.editorColorInputs.clear();
-    }
-    createEditorPicker(key, input, color, onChange) {
-        if (!this.editorAlwan || !(input instanceof HTMLInputElement)) return;
-        const old = this.editorPickers.get(key);
-        if (typeof old?.destroy === 'function') old.destroy();
-        let picker;
-        try {
-            picker = new this.editorAlwan(`#${input.id}`, {
-                id: `theme-editor-picker-${String(key).replace(/[^a-z0-9_-]/gi, '-')}`,
-                color,
-                theme: 'dark',
-                opacity: false,
-                format: 'hex',
-                swatches: ['#0d0d0d', '#ffffff', '#6871f1', '#7b2cbf', '#287a78', '#8d2025'],
-            });
-        } catch (error) {
-            this.app.logger.warnOnce(`theme-editor-picker-${key}`, 'Unable to initialize a theme color picker', error);
-            return;
-        }
-        this.editorPickers.set(key, picker);
-        // Alwan's preset button replaces the input in the DOM. Keep the input
-        // available so preview/save can still read the value updated below.
-        if (!String(key).startsWith('stop:')) this.editorColorInputs.set(input.id, input);
-        if (typeof picker.on === 'function') {
-            const handleColorChange = (event) => {
-                const value = typeof event?.hex === 'string' ? event.hex.slice(0, 7) : null;
-                if (!value) return;
-                input.value = value;
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-                input.dispatchEvent(new Event('change', { bubbles: true }));
-                onChange(value);
-                this.onUpdatePreview();
-            };
-            picker.on('change', handleColorChange);
-            picker.on('color', handleColorChange);
-        }
-    }
-    upgradeEditorColorPickers() {
-        if (!this.editor || !this.editorAlwan) return;
-        const definitions = [
-            ['static-bg', 'theme-editor-bgcolorinput'],
-            ['static-text', 'theme-editor-colorinput'],
-            ['gradient-text', 'theme-editor-gcolor2'],
-            ['image-text', 'theme-editor-textcolorImage'],
-        ];
-        for (const [key, id] of definitions) {
-            const input = this.editor.querySelector(`#${id}`);
-            if (!(input instanceof HTMLInputElement)) continue;
-            this.createEditorPicker(key, input, input.value, (value) => {
-                input.value = value;
-            });
-        }
-        this.upgradeGradientStopPickers();
-    }
-    upgradeGradientStopPickers() {
-        if (!this.editor || !this.editorAlwan) return;
-        this.destroyGradientStopPickers();
-        for (const input of this.editor.querySelectorAll('[data-gradient-stop-color]')) {
-            if (!(input instanceof HTMLInputElement)) continue;
-            const index = Number(input.dataset.gradientStopColor);
-            const stop = this.gradientStops[index];
-            if (!stop) continue;
-            this.createEditorPicker(`stop:${index}`, input, stop.color, (value) => {
-                if (this.gradientStops[index]) this.gradientStops[index].color = value;
-            });
-        }
-    }
-    gradientValue() {
-        const stops = [...this.gradientStops]
-            .map((stop) => ({
-                color: /^#[0-9a-f]{6}$/i.test(stop.color) ? stop.color : '#ffffff',
-                position: clamp(Number(stop.position) || 0, 0, 100),
-            }))
-            .sort((a, b) => a.position - b.position)
-            .map((stop) => `${stop.color} ${Math.round(stop.position)}%`)
-            .join(', ');
-        const type = this.value('gradient-type') || 'linear';
-        const angle = clamp(Number(this.value('g_angle')) || 0, 0, 360);
-        if (type === 'radial') return `radial-gradient(circle at center, ${stops})`;
-        if (type === 'conic') return `conic-gradient(from ${angle}deg at center, ${stops})`;
-        return `linear-gradient(${angle}deg, ${stops})`;
-    }
-}
 class ThemeController extends FeatureController {
     constructor(app, name) {
         super(app, name);
@@ -5041,13 +4579,10 @@ class ThemeController extends FeatureController {
         this.originalStyles = new WeakMap();
         this.originalClasses = new WeakMap();
         this.trackedElements = new Set();
-        this.editorType = 'gradient';
-        this.gradientEditor = new GradientEditor(
-            app,
-            this.resources,
-            () => this.editor,
-            () => this.updateEditorPreview()
-        );
+        this.editorType = 'color';
+        this.editorPickers = new Map();
+        this.editorColorInputs = new Map();
+        this.editorAlwan = null;
         this.defaults = [
             {
                 name: 'Dark',
@@ -5448,7 +4983,6 @@ class ThemeController extends FeatureController {
         if (!(this.container instanceof HTMLElement)) throw new Error('Theme container is unavailable');
         this.installCompatibility();
         this.createEditor();
-        this.gradientEditor.setupGradientDrag();
         this.renderThemes();
         this.resources.listen(document, 'sigmod:languagechange', () => {
             const hint = this.editor?.querySelector('#theme-editor-hint');
@@ -5460,8 +4994,8 @@ class ThemeController extends FeatureController {
             .load('colorPicker')
             .then((Alwan) => {
                 if (this.resources.disposed || typeof Alwan !== 'function') return;
-                this.gradientEditor.editorAlwan = Alwan;
-                this.gradientEditor.upgradeEditorColorPickers();
+                this.editorAlwan = Alwan;
+                this.upgradeEditorColorPickers();
             })
             .catch((error) =>
                 this.app.logger.warnOnce(
@@ -5560,40 +5094,15 @@ class ThemeController extends FeatureController {
                     <button type="button" class="theme-editor-close" id="closeThemeEditor" aria-label="Close theme editor">${icon('close', 16)}</button>
                 </div>
                 <div class="theme-editor-type-switch" role="tablist" aria-label="Theme type">
-                    <button type="button" data-theme-editor-type="color">Color</button>
-                    <button type="button" data-theme-editor-type="gradient" class="is-active">Gradient</button>
+                    <button type="button" data-theme-editor-type="color" class="is-active">Color</button>
                     <button type="button" data-theme-editor-type="image">Image</button>
                 </div>
                 <div class="theme-editor-grid">
                     <div class="theme-editor-controls">
-                        <section id="theme_editor_color" class="theme-editor-tab" hidden>
+                        <section id="theme_editor_color" class="theme-editor-tab">
                             <div class="theme-editor-section-title">Colors</div>
                             <label class="theme-editor-row"><span>Background</span><input type="color" value="#111111" id="theme-editor-bgcolorinput"></label>
                             <label class="theme-editor-row"><span>Text</span><input type="color" value="#ffffff" id="theme-editor-colorinput"></label>
-                        </section>
-
-                        <section id="theme_editor_gradient" class="theme-editor-tab">
-                            <div class="theme-editor-section-head">
-                                <div class="theme-editor-section-title">Gradient</div>
-                                <button type="button" class="theme-editor-small-btn" id="theme-editor-add-stop">${icon('plus', 12)}<span>Stop</span></button>
-                            </div>
-                            <label class="theme-editor-row">
-                                <span>Type</span>
-                                <select id="gradient-type" class="form-control theme-editor-select">
-                                    <option value="linear">Linear</option>
-                                    <option value="radial">Radial</option>
-                                    <option value="conic">Conic</option>
-                                </select>
-                            </label>
-                            <label class="theme-editor-row" id="theme-editor-gradient_angle">
-                                <span id="gradient_angle_text">Angle · 135°</span>
-                                <input type="range" class="modSlider theme-editor-angle-slider" id="g_angle" value="135" min="0" max="360" step="1">
-                            </label>
-                            <div class="theme-gradient-track" id="theme-gradient-stop-track" aria-label="Gradient stop positions">
-                                <div class="theme-gradient-marker-layer" id="theme-gradient-marker-layer"></div>
-                            </div>
-                            <div class="theme-gradient-stop-list scroll" id="theme-gradient-stop-list"></div>
-                            <label class="theme-editor-row"><span>Text</span><input type="color" value="#ffffff" id="theme-editor-gcolor2"></label>
                         </section>
 
                         <section id="theme_editor_image" class="theme-editor-tab" hidden>
@@ -5633,11 +5142,10 @@ class ThemeController extends FeatureController {
                 </div>
             `;
         this.editor = editor;
-        this.gradientEditor.renderGradientStops();
         this.updateEditorPreview();
         this.resources.add(() => {
             this.editorAnimation?.cancel();
-            this.gradientEditor.destroyEditorPickers();
+            this.destroyEditorPickers();
             editor.remove();
             if (this.editor === editor) this.editor = null;
         });
@@ -5731,18 +5239,9 @@ class ThemeController extends FeatureController {
         }
         const typeButton = target.closest('[data-theme-editor-type]');
         if (typeButton instanceof HTMLButtonElement) {
-            this.editorType = typeButton.dataset.themeEditorType || 'gradient';
+            this.editorType = typeButton.dataset.themeEditorType || 'color';
             this.updateEditorPreview();
-            this.gradientEditor.upgradeEditorColorPickers();
-            return;
-        }
-        if (target.closest('#theme-editor-add-stop')) {
-            this.gradientEditor.addGradientStop();
-            return;
-        }
-        const remove = target.closest('[data-remove-gradient-stop]');
-        if (remove instanceof HTMLElement) {
-            this.gradientEditor.removeGradientStop(Number(remove.dataset.removeGradientStop));
+            this.upgradeEditorColorPickers();
             return;
         }
         if (target.closest('#saveTheme')) this.saveEditorTheme(this.editorType);
@@ -5758,14 +5257,13 @@ class ThemeController extends FeatureController {
             closeOnBackdrop: true,
         });
         // Alwan must be connected before its picker mounts.
-        this.gradientEditor.upgradeEditorColorPickers();
+        this.upgradeEditorColorPickers();
         this.updateEditorPreview();
         this.setEditorHint('Right-click a custom preset later to delete it.');
         this.editor.querySelector('#themeEditorName')?.focus();
     }
     hideEditor() {
         this.app.features.get('modal')?.close('theme-editor');
-        this.gradientEditor.gradientDrag = null;
     }
     setEditorHint(source, isError = false) {
         const hint = this.editor?.querySelector('#theme-editor-hint');
@@ -5776,41 +5274,18 @@ class ThemeController extends FeatureController {
     }
     updateEditorPreview() {
         if (!this.editor) return;
-        this.gradientEditor.syncGradientStopInputs();
         for (const button of this.editor.querySelectorAll('[data-theme-editor-type]')) {
             button.classList.toggle('is-active', button.dataset.themeEditorType === this.editorType);
         }
         const colorPanel = this.editor.querySelector('#theme_editor_color');
-        const gradientPanel = this.editor.querySelector('#theme_editor_gradient');
         const imagePanel = this.editor.querySelector('#theme_editor_image');
         if (colorPanel instanceof HTMLElement) colorPanel.hidden = this.editorType !== 'color';
-        if (gradientPanel instanceof HTMLElement) gradientPanel.hidden = this.editorType !== 'gradient';
         if (imagePanel instanceof HTMLElement) imagePanel.hidden = this.editorType !== 'image';
-        const gradientType = this.value('gradient-type') || 'linear';
-        const angleRow = this.editor.querySelector('#theme-editor-gradient_angle');
-        if (angleRow instanceof HTMLElement) angleRow.hidden = gradientType === 'radial';
-        const angleText = this.editor.querySelector('#gradient_angle_text');
-        if (angleText) {
-            const angle = Math.round(Number(this.value('g_angle')) || 0);
-            angleText.textContent = this.app.i18n?.message('Angle · {angle}°', { angle }) ?? `Angle · ${angle}°`;
-        }
-        const track = this.editor.querySelector('#theme-gradient-stop-track');
-        if (track instanceof HTMLElement) track.style.background = this.gradientEditor.gradientValue();
-        for (const marker of this.editor.querySelectorAll('[data-gradient-marker]')) {
-            const index = Number(marker.getAttribute('data-gradient-marker'));
-            const stop = this.gradientEditor.gradientStops[index];
-            if (!(marker instanceof HTMLElement) || !stop) continue;
-            marker.style.left = `${clamp(stop.position, 0, 100)}%`;
-            marker.style.background = stop.color;
-        }
         let background = '#111111';
         let text = '#ffffff';
         if (this.editorType === 'color') {
             background = this.value('theme-editor-bgcolorinput') || '#111111';
             text = this.value('theme-editor-colorinput') || '#ffffff';
-        } else if (this.editorType === 'gradient') {
-            background = this.gradientEditor.gradientValue();
-            text = this.value('theme-editor-gcolor2') || '#ffffff';
         } else {
             const image = this.safeImageUrl(this.value('theme-editor-imagelink'));
             background = image ? `url("${image}")` : '#111111';
@@ -5844,10 +5319,6 @@ class ThemeController extends FeatureController {
         if (type === 'color') {
             background = this.value('theme-editor-bgcolorinput') || '#111111';
             text = this.value('theme-editor-colorinput') || '#ffffff';
-        } else if (type === 'gradient') {
-            if (this.gradientEditor.gradientStops.length < 2) return;
-            background = this.gradientEditor.gradientValue();
-            text = this.value('theme-editor-gcolor2') || '#ffffff';
         } else {
             background = this.safeImageUrl(this.value('theme-editor-imagelink'));
             text = this.value('theme-editor-textcolorImage') || '#ffffff';
@@ -6153,7 +5624,60 @@ class ThemeController extends FeatureController {
         }
     }
     value(id) {
-        return this.gradientEditor.value(id);
+        const element = this.editor?.querySelector(`#${id}`);
+        const input =
+            element instanceof HTMLInputElement || element instanceof HTMLSelectElement ? element : this.editorColorInputs.get(id);
+        return input instanceof HTMLInputElement || input instanceof HTMLSelectElement ? input.value : '';
+    }
+    destroyEditorPickers() {
+        for (const picker of this.editorPickers.values()) {
+            if (typeof picker?.destroy === 'function') picker.destroy();
+        }
+        this.editorPickers.clear();
+        this.editorColorInputs.clear();
+    }
+    upgradeEditorColorPickers() {
+        if (!this.editor || !this.editorAlwan) return;
+        const definitions = [
+            ['static-bg', 'theme-editor-bgcolorinput'],
+            ['static-text', 'theme-editor-colorinput'],
+            ['image-text', 'theme-editor-textcolorImage'],
+        ];
+        for (const [key, id] of definitions) {
+            const input = this.editor.querySelector(`#${id}`);
+            if (!(input instanceof HTMLInputElement)) continue;
+            const old = this.editorPickers.get(key);
+            if (typeof old?.destroy === 'function') old.destroy();
+            let picker;
+            try {
+                picker = new this.editorAlwan(`#${input.id}`, {
+                    id: `theme-editor-picker-${key}`,
+                    color: input.value,
+                    theme: 'dark',
+                    opacity: false,
+                    format: 'hex',
+                    swatches: ['#0d0d0d', '#ffffff', '#6871f1', '#7b2cbf', '#287a78', '#8d2025'],
+                });
+            } catch (error) {
+                this.app.logger.warnOnce(`theme-editor-picker-${key}`, 'Unable to initialize a theme color picker', error);
+                continue;
+            }
+            this.editorPickers.set(key, picker);
+            // Alwan replaces the input in the DOM; keep a reference so preview/save can read its updated value.
+            this.editorColorInputs.set(input.id, input);
+            if (typeof picker.on === 'function') {
+                const handleColorChange = (event) => {
+                    const value = typeof event?.hex === 'string' ? event.hex.slice(0, 7) : null;
+                    if (!value) return;
+                    input.value = value;
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                    input.dispatchEvent(new Event('change', { bubbles: true }));
+                    this.updateEditorPreview();
+                };
+                picker.on('change', handleColorChange);
+                picker.on('color', handleColorChange);
+            }
+        }
     }
     findTheme(name) {
         return [...this.defaults, ...this.orderly, ...this.customThemes()].find((theme) => theme.name === name);

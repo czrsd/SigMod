@@ -13,9 +13,13 @@ export type AdminConfig = {
     clientSecret: string;
     redirectUri: string;
     adminOrigin: string;
+    allowedOrigins: string[];
+    localDev: boolean;
     secureCookie: boolean;
     cookieName: string;
 };
+
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'] as const;
 
 export const readAdminConfig = (): AdminConfig => {
     const adminId = process.env.DISCORD_ADMIN_ID?.trim();
@@ -36,7 +40,8 @@ export const readAdminConfig = (): AdminConfig => {
         throw new HttpError(503, 'Admin authentication is not configured');
     }
     const production = process.env.NODE_ENV === 'production';
-    const isLocalHttp = (url: URL): boolean => url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    const isLocalHttp = (url: URL): boolean =>
+        url.protocol === 'http:' && (LOCAL_HOSTS as readonly string[]).includes(url.hostname);
     if (
         redirect.origin !== origin.origin ||
         redirect.username ||
@@ -51,17 +56,30 @@ export const readAdminConfig = (): AdminConfig => {
         redirect.hash ||
         (production && (redirect.protocol !== 'https:' || origin.protocol !== 'https:')) ||
         (!production &&
-            ((redirect.protocol !== 'https:' && !isLocalHttp(redirect)) || (origin.protocol !== 'https:' && !isLocalHttp(origin))))
+            ((redirect.protocol !== 'https:' && !isLocalHttp(redirect)) ||
+                (origin.protocol !== 'https:' && !isLocalHttp(origin))))
     ) {
         throw new HttpError(503, 'Admin authentication is not configured');
     }
-    const secureCookie = !(isLocalHttp(origin) && !production);
+    const localDev = !production && isLocalHttp(origin);
+    const secureCookie = !localDev;
+    const portSuffix = origin.port ? `:${origin.port}` : '';
+    const allowedOrigins = [origin.origin];
+    if (localDev) {
+        for (const host of LOCAL_HOSTS) {
+            for (const candidate of [`http://${host}${portSuffix}`, `http://${host}:5173`]) {
+                if (!allowedOrigins.includes(candidate)) allowedOrigins.push(candidate);
+            }
+        }
+    }
     return {
         adminId,
         clientId,
         clientSecret,
         redirectUri: redirect.toString(),
         adminOrigin: origin.origin,
+        allowedOrigins,
+        localDev,
         secureCookie,
         cookieName: secureCookie ? '__Host-sigmod-admin' : 'sigmod-admin-dev',
     };
@@ -91,12 +109,32 @@ export const getCookieToken = (req: Request, cookieName: string): string | undef
     return typeof token === 'string' && token.length <= COOKIE_MAX ? token : undefined;
 };
 
-export const exactOrigin = (req: Request, expectedOrigin: string): boolean => {
+export const exactOrigin = (req: Request, expectedOrigins: string | readonly string[]): boolean => {
     const origin = req.get('origin');
     if (!origin) return false;
+    const candidates = typeof expectedOrigins === 'string' ? [expectedOrigins] : expectedOrigins;
     try {
-        return new URL(origin).origin === expectedOrigin && origin === new URL(expectedOrigin).origin;
+        const parsed = new URL(origin).origin;
+        return candidates.some((expected) => parsed === expected && origin === new URL(expected).origin);
     } catch {
         return false;
     }
+};
+
+export const resolveLocalDevRequestOrigin = (req: Request, config: AdminConfig): string | undefined => {
+    if (!config.localDev) return undefined;
+    const host = req.get('host')?.trim();
+    if (!host) return undefined;
+    try {
+        const url = new URL(`http://${host}`);
+        if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) return undefined;
+        return config.allowedOrigins.includes(url.origin) ? url.origin : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+export const resolveReturnOrigin = (config: AdminConfig, candidate?: string | null): string => {
+    if (!config.localDev || !candidate) return config.adminOrigin;
+    return config.allowedOrigins.includes(candidate) ? candidate : config.adminOrigin;
 };

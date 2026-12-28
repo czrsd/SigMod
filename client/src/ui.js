@@ -205,7 +205,7 @@ class StyleController extends FeatureController {
         } catch (error) {
             this.app.logger.error(
                 SIGMOD_DEV.enabled
-                    ? 'Local SigMod CSS could not be loaded. Start the development server with start-dev.bat.'
+                    ? 'Dev SigMod CSS could not be loaded from https://mod.czrsd.com/dev/sigmod.css.'
                     : 'SigMod CSS could not be loaded.',
                 error
             );
@@ -440,8 +440,7 @@ class ModalController extends FeatureController {
     safeUpdateUrl(value) {
         try {
             const url = new URL(String(value));
-            const local = SIGMOD_DEV.enabled && ['localhost', '127.0.0.1'].includes(url.hostname);
-            return !url.username && !url.password && (url.protocol === 'https:' || (local && url.protocol === 'http:')) ? url.href : null;
+            return !url.username && !url.password && url.protocol === 'https:' ? url.href : null;
         } catch {
             return null;
         }
@@ -741,6 +740,10 @@ class MenuController extends FeatureController {
         this.openTab(this.activeTab, false, false);
         this.bindLauncher();
         this.resources.listen(root, 'click', (event) => this.handleOtherExtensionsTabClick(event), true);
+        this.resources.listen(root, 'click', (event) => {
+            const areaCell = event.target?.closest?.('.rnt-area-cell');
+            if (areaCell instanceof HTMLButtonElement) this.settingsIO.toggleRespawnNearArea(areaCell.dataset.area);
+        });
         this.resources.listen(root, 'click', (event) => this.handleClick(event));
         this.resources.listen(document, 'sigmod:languagechange', () => {
             const welcome = this.root?.querySelector('#welcomeUser');
@@ -1138,6 +1141,44 @@ class MenuController extends FeatureController {
                                             <div class="stats-line justify-sb settings-item"><span>Instant split</span><div class="centerXY g-5"><span class="modDescText">Splits - </span><input type="number" class="modInput modNumberInput text-center" min="0" max="4" placeholder="0" title="Splits" style="width: 44px;" id="instant-split-amount"><div class="modCheckbox"><input id="toggle-instant-split" type="checkbox"><label class="cbx" for="toggle-instant-split"></label></div></div></div>
                                         </div>
                                     </section>
+                                    <section class="settings-section">
+                                        <div class="settings-section-title">Respawn near X</div>
+                                        <div class="settings-grid">
+                                            <div class="stats-line justify-sb settings-item rnt-inline-row">
+                                                <div class="rnt-inline-group">
+                                                    <label for="respawnNearMode">Spawn near</label>
+                                                    <select class="form-control rnt-select" id="respawnNearMode" data-setting="settings.respawnNearMode">
+                                                        <option value="tag">Tag members</option>
+                                                        <option value="clan">Clanmates</option>
+                                                        <option value="name">Player name</option>
+                                                        <option value="top1">#1 player</option>
+                                                        <option value="area">Area on map (A1-E5)</option>
+                                                    </select>
+                                                    <label for="modinput21">with</label>
+                                                    <input type="text" readonly class="modInput keybinding rnt-key-input" id="modinput21" data-setting="macros.keys.respawnNearTag" placeholder="Key" aria-label="Respawn near X keybind">
+                                                </div>
+                                            </div>
+                                            <div class="stats-line justify-sb settings-item" id="rnt-row-name" hidden>
+                                                <label for="respawnNearName">Player name</label>
+                                                <input type="text" class="modInput rnt-text-input" id="respawnNearName" data-setting="settings.respawnNearName" placeholder="Name to match" maxlength="50" autocomplete="off">
+                                            </div>
+                                            <div class="stats-line justify-sb settings-item rnt-area-row" id="rnt-row-area" hidden>
+                                                <div class="rnt-area-meta">
+                                                    <span class="rnt-area-title">Map area</span>
+                                                    <span class="rnt-area-summary" id="rnt-area-summary">C3</span>
+                                                </div>
+                                                <div class="rnt-area-grid" id="respawnNearAreaGrid" role="group" aria-label="Map area">${MAP_AREAS.map((area) => `<button type="button" class="rnt-area-cell" data-area="${area}" aria-pressed="false">${area}</button>`).join('')}</div>
+                                            </div>
+                                            <div class="stats-line justify-sb settings-item">
+                                                <label for="respawnNearTagMaxAttempts" title="Stops after this many respawn attempts.">Max attempts</label>
+                                                <div class="justify-sb g-5" style="width: 200px;"><span class="mod_badge" id="respawnNearTagMaxAttemptsText"></span><input type="range" class="modSlider" id="respawnNearTagMaxAttempts" min="1" max="500" step="1" data-setting="settings.respawnNearTagMaxAttempts" data-number style="width: 134px;"></div>
+                                            </div>
+                                            <div class="stats-line justify-sb settings-item">
+                                                <label for="respawnNearTagDelay" title="Delay between attempts in milliseconds.">Retry delay</label>
+                                                <div class="justify-sb g-5" style="width: 200px;"><span class="mod_badge" id="respawnNearTagDelayText"></span><input type="range" class="modSlider" id="respawnNearTagDelay" min="50" max="2000" step="25" data-setting="settings.respawnNearTagDelay" data-number style="width: 134px;"></div>
+                                            </div>
+                                        </div>
+                                    </section>
                                 </div>
                             </section>
 
@@ -1477,7 +1518,7 @@ class MenuController extends FeatureController {
                     {
                         id: 'mod_controls_advanced',
                         title: 'Advanced',
-                        description: 'Rapid-feed timing and advanced split behavior.',
+                        description: 'Rapid-feed timing, split behavior and respawn-near-X settings.',
                     },
                 ],
             },
@@ -2780,7 +2821,7 @@ class KeybindRecorder {
                     <strong style="font-size: 15px; color: #f8fafc;">${this.message('Reset all keybindings?')}</strong>
                 </div>
                 <p style="margin: 14px 0 16px; color: #94a3b8; font-size: 12px; line-height: 1.5;">
-                    ${this.message('This will restore all 18 keybindings to their default keys. Your other mod settings, themes, and stats will remain untouched.')}
+                    ${this.message('This will restore all {count} keybindings to their default keys. Your other mod settings, themes, and stats will remain untouched.', { count: ALL_KEYBIND_DEFINITIONS.length })}
                 </p>
                 <div class="flex g-8 justify-end">
                     <button type="button" class="modButton" id="kb-reset-cancel">${this.message('Cancel')}</button>
@@ -3839,6 +3880,12 @@ class SettingsPorter {
         }
         this.app.settingsStore.set(path, value);
         if (input.id === 'macroSpeed') this.updateMacroSpeedLabel();
+        if (input.id === 'respawnNearMode') this.updateRespawnNearRows();
+        if (
+            input.id === 'respawnNearTagMaxAttempts' ||
+            input.id === 'respawnNearTagDelay'
+        )
+            this.updateRespawnNearTagLabels();
         if (
             input.id === 'partyScale' ||
             input.id === 'partyMaxWidth' ||
@@ -3902,6 +3949,8 @@ class SettingsPorter {
             name: this.app.state.nickname || this.message('Guest'),
         });
         this.updateMacroSpeedLabel();
+        this.updateRespawnNearTagLabels();
+        this.updateRespawnNearRows();
         this.updatePartySliderLabels();
         this.updateKeybindingConflicts();
         this.menu.mouseBinder.renderMouseBindingEditor();
@@ -3945,6 +3994,52 @@ class SettingsPorter {
             const v = this.app.settingsStore.get('settings.partyMaxMembers') ?? 10;
             maxMembersLabel.textContent = `${Number(v)}`;
         }
+    }
+    updateRespawnNearTagLabels() {
+        const maxAttemptsLabel = this.root?.querySelector('#respawnNearTagMaxAttemptsText');
+        if (maxAttemptsLabel) {
+            const v = this.app.settingsStore.get('settings.respawnNearTagMaxAttempts') ?? 150;
+            maxAttemptsLabel.textContent = `${v}`;
+        }
+        const delayLabel = this.root?.querySelector('#respawnNearTagDelayText');
+        if (delayLabel) {
+            const v = this.app.settingsStore.get('settings.respawnNearTagDelay') ?? 50;
+            delayLabel.textContent = `${v}ms`;
+        }
+    }
+    toggleRespawnNearArea(area) {
+        if (!MAP_AREAS.includes(area)) return;
+        const selected = new Set(parseMapAreas(this.app.settingsStore.get('settings.respawnNearArea')));
+        if (selected.has(area)) selected.delete(area);
+        else selected.add(area);
+        const value = MAP_AREAS.filter((item) => selected.has(item)).join(',');
+        this.app.settingsStore.set('settings.respawnNearArea', value);
+        this.updateRespawnNearAreaGrid();
+        this.root?.dispatchEvent(
+            new CustomEvent('sigmod:settingchange', {
+                bubbles: true,
+                detail: { path: 'settings.respawnNearArea', value },
+            })
+        );
+    }
+    updateRespawnNearAreaGrid() {
+        const areas = parseMapAreas(this.app.settingsStore.get('settings.respawnNearArea'));
+        const selected = new Set(areas);
+        const summary = this.root?.querySelector('#rnt-area-summary');
+        if (summary) summary.textContent = areas.length ? areas.join(', ') : this.menu.message('None');
+        for (const button of this.root?.querySelectorAll('.rnt-area-cell') ?? []) {
+            if (button instanceof HTMLButtonElement) {
+                button.setAttribute('aria-pressed', selected.has(button.dataset.area) ? 'true' : 'false');
+            }
+        }
+    }
+    updateRespawnNearRows() {
+        const mode = this.app.settingsStore.get('settings.respawnNearMode') || 'tag';
+        const nameRow = this.root?.querySelector('#rnt-row-name');
+        if (nameRow) nameRow.hidden = mode !== 'name';
+        const areaRow = this.root?.querySelector('#rnt-row-area');
+        if (areaRow) areaRow.hidden = mode !== 'area';
+        this.updateRespawnNearAreaGrid();
     }
 }
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

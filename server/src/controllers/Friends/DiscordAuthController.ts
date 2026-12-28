@@ -5,16 +5,27 @@ import { generateAccessToken, generateRefreshToken } from '../../utils/jwtUtils'
 import { DiscordAccountConflict, resolveDiscordAccount } from '../../services/discordAccount';
 import logger from '../../utils/logger';
 
+const publicBaseUrl = () => (process.env.PUBLIC_BASE_URL || 'https://mod.czrsd.com').replace(/\/+$/, '');
 const redirectUri = () =>
-    process.env.NODE_ENV === 'development'
+    process.env.DISCORD_REDIRECT_URL ||
+    (process.env.NODE_ENV === 'development'
         ? 'http://localhost:3001/api/v5/discord/callback'
-        : 'https://mod.czrsd.com/api/v5/discord/callback';
-const stateCookie = () => ({
-    httpOnly: true,
-    secure: process.env.NODE_ENV !== 'development',
-    sameSite: 'lax' as const,
-    path: '/api/v5/discord',
-});
+        : `${publicBaseUrl()}/api/v5/discord/callback`);
+const stateCookie = () => {
+    const basePath = (() => {
+        try {
+            return new URL(publicBaseUrl()).pathname.replace(/\/+$/, '');
+        } catch {
+            return '';
+        }
+    })();
+    return {
+        httpOnly: true,
+        secure: process.env.NODE_ENV !== 'development',
+        sameSite: 'lax' as const,
+        path: `${basePath}/api/v5/discord`,
+    };
+};
 
 class DiscordAuthController {
     start(_req: Request, res: Response) {

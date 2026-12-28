@@ -835,6 +835,25 @@ class SettingsStore {
             value.themes[key] = normalizeBoolean(value.themes[key], this.defaults.themes[key]);
         }
         value.settings.pingDuration = clamp(Number(value.settings.pingDuration) || 2_000, 250, 30_000);
+        value.settings.respawnNearTagMaxAttempts = clamp(
+            typeof value.settings.respawnNearTagMaxAttempts === 'number' && Number.isFinite(value.settings.respawnNearTagMaxAttempts)
+                ? Math.trunc(value.settings.respawnNearTagMaxAttempts)
+                : 150,
+            1,
+            500
+        );
+        value.settings.respawnNearTagDelay = clamp(
+            typeof value.settings.respawnNearTagDelay === 'number' && Number.isFinite(value.settings.respawnNearTagDelay)
+                ? Math.round(value.settings.respawnNearTagDelay)
+                : 50,
+            50,
+            2_000
+        );
+        if (!['tag', 'clan', 'name', 'top1', 'area'].includes(value.settings.respawnNearMode)) {
+            value.settings.respawnNearMode = 'tag';
+        }
+        value.settings.respawnNearName = typeof value.settings.respawnNearName === 'string' ? value.settings.respawnNearName.slice(0, 50) : '';
+        value.settings.respawnNearArea = parseMapAreas(value.settings.respawnNearArea).join(',');
         const defaultPartyX = 10;
         const defaultPartyY = 85;
         const currentPartyX = Number(value.settings.partyPanel?.x);

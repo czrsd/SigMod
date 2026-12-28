@@ -1992,15 +1992,39 @@ class PartyController extends FeatureController {
             if (!incomingIds.has(id)) this.app.features.get('minimap')?.updatePlayer({ sid: id, x: null, y: null });
         }
         this.members.clear();
-        const selfSid = String(this.app.state.backend.sid);
+        const rawSid = this.app.state.backend.sid;
+        const selfSid = rawSid != null ? String(rawSid) : null;
         const currentSelfNick =
             (typeof this.app.state.nickname === 'string' && this.app.state.nickname.trim()) ||
             document.querySelector(SELECTORS.nickname)?.value?.trim() ||
             null;
+        const minimap = this.app.features.get('minimap');
         for (const member of input) {
             if (!isObject(member) || member.id === undefined) continue;
             const normalized = this.normalizeMember(member, selfSid, currentSelfNick);
             this.members.set(normalized.id, normalized);
+            if (minimap && selfSid && normalized.id !== selfSid) {
+                if (isObject(member.position)) {
+                    if (
+                        typeof member.position.x === 'number' &&
+                        typeof member.position.y === 'number' &&
+                        Number.isFinite(member.position.x) &&
+                        Number.isFinite(member.position.y)
+                    ) {
+                        minimap.updatePlayer({
+                            sid: normalized.id,
+                            nick: normalized.nick,
+                            x: member.position.x,
+                            y: member.position.y,
+                            updatedAt: member.position.updatedAt ?? null,
+                        });
+                    } else {
+                        minimap.updatePlayer({ sid: normalized.id, x: null, y: null });
+                    }
+                } else if (member.position === null) {
+                    minimap.updatePlayer({ sid: normalized.id, x: null, y: null });
+                }
+            }
         }
         if (this.shouldShowPanel()) {
             this.requestRender();
@@ -2446,20 +2470,21 @@ class MinimapController extends FeatureController {
     updatePlayer(data) {
         if (!isObject(data) || data.sid === undefined) return;
         const id = String(data.sid);
-        if (data.x === null || data.y === null) {
+        if (
+            typeof data.x !== 'number' ||
+            typeof data.y !== 'number' ||
+            !Number.isFinite(data.x) ||
+            !Number.isFinite(data.y)
+        ) {
             this.players.delete(id);
         } else {
-            const x = Number(data.x);
-            const y = Number(data.y);
-            if (!Number.isFinite(x) || !Number.isFinite(y)) {
-                this.players.delete(id);
-            } else {
-                this.players.set(id, {
-                    x,
-                    y,
-                    nick: typeof data.nick === 'string' ? data.nick : 'Unnamed',
-                });
-            }
+            this.players.set(id, {
+                x: data.x,
+                y: data.y,
+                nick: typeof data.nick === 'string' ? data.nick : 'Unnamed',
+                updatedAt: typeof data.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : null,
+                receivedAt: Date.now(),
+            });
         }
         this.scheduleDraw();
     }
@@ -2518,13 +2543,36 @@ class MacroController extends FeatureController {
         this.lockOverlay = null;
         this.verticalMoveGeneration = 0;
         this.lastRespawnAt = performance.now();
+        this.lastPlayData = null;
+        this.respawnNearTagState = null;
+        this.nativeOverlayDeferredTimer = null;
+        this.statusEl = null;
+        this.statusHideTimer = null;
     }
     async mount() {
         const documentRoot = document;
         this.syncHostKeybindings();
         this.resources.interval(() => this.syncHostKeybindings(), 250);
         this.resources.listen(documentRoot, 'sigmod:settingchange', () => this.syncHostKeybindings());
-        this.resources.add(this.app.settingsStore.onChange(() => this.syncHostKeybindings()));
+        this.resources.add(
+            this.app.settingsStore.onChange((path) => {
+                this.syncHostKeybindings();
+                if (
+                    (!path || path === 'settings.tag') &&
+                    this.respawnNearTagState?.mode === 'tag' &&
+                    !this.app.features.get('party')?.hasTag()
+                ) {
+                    this.stopRespawnNearTag(this.message('Tag removed.'), 'warn');
+                }
+            })
+        );
+        this.resources.add(
+            this.app.backend.on('close', () => {
+                if (this.respawnNearTagState?.mode === 'tag') {
+                    this.stopRespawnNearTag(this.message('Disconnected from party server.'), 'warn');
+                }
+            })
+        );
         this.resources.listen(documentRoot, 'keydown', (event) => this.handleKeyDown(event));
         this.resources.listen(documentRoot, 'keyup', (event) => this.handleKeyUp(event));
         this.resources.listen(
@@ -2560,15 +2608,37 @@ class MacroController extends FeatureController {
             this.app.host.on('change', (adapter) => {
                 this.stopFeeding();
                 this.syncHostKeybindings();
+                this.bindHost(adapter);
                 if (!this.lockPosition) return;
                 adapter.setMovementOverride({ ...this.lockPosition, lock: this.lock });
             })
         );
+        if (this.app.host.adapter) this.bindHost(this.app.host.adapter);
         if (this.app.inputOwnership) {
             this.resources.add(this.app.inputOwnership.on('change', () => this.cleanupRuntimeState()));
         }
         this.ensureHudStyles();
         this.resources.add(() => this.cleanupRuntimeState());
+    }
+    bindHost(adapter) {
+        this.resources.children.get('host-macro')?.dispose();
+        if (this.respawnNearTagState) {
+            this.stopRespawnNearTag(this.message('Host adapter changed.'), 'warn');
+        }
+        if (!adapter) return;
+        const events = this.resources.child('host-macro');
+        events.add(
+            adapter.on('play-sent', (data) => {
+                if (isObject(data) && data.state !== 2) {
+                    this.lastPlayData = clone(data);
+                }
+            })
+        );
+        events.add(
+            adapter.on('close', () => {
+                this.lastPlayData = null;
+            })
+        );
     }
     /** @returns {HostAdapter|null} */
     get adapter() {
@@ -2716,7 +2786,17 @@ class MacroController extends FeatureController {
             this.app.settingsStore.set('settings.showPartyPanel', show);
         });
         runBinding(keys.toggle?.hud, () => this.toggleHud());
-        runBinding(keys.respawn, () => this.fastRespawn());
+        const respawnFired = runBinding(keys.respawn, () => {
+            if (this.respawnNearTagState) {
+                this.stopRespawnNearTag(this.message('Cancelled (manual respawn).'), 'info');
+            }
+            this.fastRespawn();
+        });
+        runBinding(
+            keys.respawnNearTag,
+            () => this.toggleRespawnNearTag(),
+            !respawnFired && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey
+        );
     }
     /** @param {KeyboardEvent} event */
     handleKeyUp(event) {
@@ -2856,12 +2936,8 @@ class MacroController extends FeatureController {
     sendLocation() {
         const position = this.getPlayerPosition();
         const border = this.adapter?.snapshot().border ?? this.app.state.border;
-        if (!position || !border || !Number.isFinite(border.width) || border.width <= 0) return;
-        const height = Number.isFinite(border.height) && border.height > 0 ? border.height : border.width;
-        const column = Math.floor((position.x - border.left) / (border.width / 5));
-        const row = Math.floor((position.y - border.top) / (height / 5));
-        if (column < 0 || column >= 5 || row < 0 || row >= 5) return;
-        const field = `${String.fromCharCode(65 + column)}${row + 1}`;
+        const field = getMapSector(position, border);
+        if (!field) return;
         const template = this.app.settings.chat.locationText || '{pos}';
         this.app.sendChat(template.replace('{pos}', field));
     }
@@ -3032,10 +3108,12 @@ class MacroController extends FeatureController {
         if (score > 0) {
             this.app.sendChat('/leaveworld');
         }
-        this.resources.timeout(
+        this.resources.children.get('fast-respawn')?.dispose();
+        const scope = this.resources.child('fast-respawn');
+        scope.timeout(
             () => {
                 this.clickRespawnControls();
-                this.resources.timeout(() => this.getPlayButton()?.click(), TIMING.uiTransition);
+                scope.timeout(() => this.getPlayButton()?.click(), TIMING.uiTransition);
             },
             score > 0 ? 50 : 0
         );
@@ -3057,9 +3135,490 @@ class MacroController extends FeatureController {
         const button = document.querySelector(SELECTORS.play);
         return button instanceof HTMLElement ? button : null;
     }
+    getTagTargets() {
+        const party = this.app.features.get('party');
+        const minimap = this.app.features.get('minimap');
+        const selfSid = this.app.state.backend.sid != null ? String(this.app.state.backend.sid) : null;
+        if (!party?.hasTag() || !minimap || selfSid === null) return [];
+        const now = Date.now();
+        const targets = [];
+        for (const [sid, player] of minimap.players) {
+            if (sid === selfSid || !Number.isFinite(player.x) || !Number.isFinite(player.y)) continue;
+            const member = party.members.get(sid);
+            if (member && member.isPlaying === false) continue;
+            if (!member && now - (player.updatedAt ?? player.receivedAt) > 15_000) continue;
+            targets.push({ sid, nick: member?.nick || player.nick || 'Teammate', x: player.x, y: player.y });
+        }
+        return targets;
+    }
+    hideNativeOverlay(deferred = false) {
+        if (this.adapter?.kind === 'sigfix') return;
+        if (!deferred) {
+            document.getElementById('__line2')?.classList.add('line--hidden');
+            return;
+        }
+        clearTimeout(this.nativeOverlayDeferredTimer);
+        this.nativeOverlayDeferredTimer = window.setTimeout(() => {
+            this.nativeOverlayDeferredTimer = null;
+            document.getElementById('__line2')?.classList.add('line--hidden');
+        }, 0);
+    }
+    buildNativePlayData() {
+        if (!this.lastPlayData) return null;
+        const data = { ...this.lastPlayData };
+        delete data.state;
+        const nick = document.querySelector('#nick');
+        const pw = document.querySelector('#password');
+        if (nick instanceof HTMLInputElement) data.name = nick.value;
+        if (pw instanceof HTMLInputElement) data.password = pw.value;
+        return data;
+    }
+    isSelectedViewUnchanged(state) {
+        return this.adapter?.kind !== 'sigfix' || (this.adapter.api?.world?.selected ?? null) === state.selectedView;
+    }
+    selectedScore() {
+        return typeof this.adapter?.selectedScore === 'function' ? this.adapter.selectedScore() : this.app.currentPlayerScore();
+    }
+    selectedOwnedIds() {
+        return this.adapter?.selectedOwnedIds?.() ?? this.adapter?.ownedIds?.() ?? new Set();
+    }
+    getNearTagSettings() {
+        const readNum = (path, fallback, min, max) => {
+            const raw = unwrapSettingScalar(this.app.settingsStore.get(path));
+            return clamp(typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback, min, max);
+        };
+        const rawMode = String(unwrapSettingScalar(this.app.settingsStore.get('settings.respawnNearMode')) ?? 'tag');
+        const rawName = unwrapSettingScalar(this.app.settingsStore.get('settings.respawnNearName'));
+        const areas = parseMapAreas(unwrapSettingScalar(this.app.settingsStore.get('settings.respawnNearArea')));
+        return {
+            mode: ['tag', 'clan', 'name', 'top1', 'area'].includes(rawMode) ? rawMode : 'tag',
+            name: typeof rawName === 'string' ? rawName.trim().slice(0, 50) : '',
+            areas,
+            area: areas.length <= 3 ? areas.join(', ') : `${areas.length} areas`,
+            maxAttempts: Math.trunc(readNum('settings.respawnNearTagMaxAttempts', 150, 1, 500)),
+            delay: Math.round(readNum('settings.respawnNearTagDelay', 50, 50, 2_000)),
+        };
+    }
+    clearNearTagTimers(state) {
+        if (this.nativeOverlayDeferredTimer !== null) {
+            clearTimeout(this.nativeOverlayDeferredTimer);
+            this.nativeOverlayDeferredTimer = null;
+        }
+        if (!state) return;
+        for (const key of ['waitTimer', 'retryTimer', 'nativePlayTimer', 'nativeRetryTimer', 'nativeOverlayTimer']) {
+            if (state[key] != null) {
+                clearTimeout(state[key]);
+                state[key] = null;
+            }
+        }
+    }
+    scheduleNearTagRetry(state, delayMs) {
+        state.phase = 'waiting_delay';
+        state.retryTimer = window.setTimeout(() => {
+            state.retryTimer = null;
+            this.runNearTagAttempt();
+        }, Math.max(0, delayMs));
+    }
+    checkNearTagPreconditions(state, isStart = false) {
+        if (!this.adapter?.isReady()) return this.message('Game connection is not ready.');
+        if (!isStart && !this.isSelectedViewUnchanged(state)) return this.message('Stopped: switched view.');
+        const respawnable = typeof this.adapter.isRespawnable === 'function' ? this.adapter.isRespawnable() : this.app.currentPlayerScore() < 5_500;
+        if (!respawnable) {
+            const spectate = this.adapter.api?.world?.viewId?.spectate;
+            const isSpec = this.adapter.kind === 'sigfix' && spectate !== undefined && this.adapter.api?.world?.selected === spectate;
+            return this.message(isStart ? 'Cannot respawn (score limit 5.5k or spectator view).' : isSpec ? 'Stopped: spectator view cannot respawn.' : 'Stopped: score reached 5.5k limit.');
+        }
+        if (state.mode === 'tag') {
+            if (!this.app.features.get('party')?.hasTag()) return this.message(isStart ? 'Set a tag first.' : 'Tag removed.');
+            if (!this.app.state.backend.connected) return this.message(isStart ? 'Not connected to party server.' : 'Disconnected from party server.');
+            if (!this.getTagTargets().length) return this.message('No alive tag teammates with coordinates.');
+        } else if (state.mode === 'name' && !foldPlayerName(state.name)) {
+            return this.message('Enter a target name first.');
+        } else if (state.mode === 'top1') {
+            const leader = this.adapter.topLeader?.();
+            if (leader?.isSelf) return this.message('You are already #1.');
+            const name = String(leader?.name ?? '').trim();
+            if (!name) return this.message('No #1 player name found.');
+            state.topLeaderName = name;
+        } else if (state.mode === 'area' && !state.areas.length) {
+            return this.message('Select a valid map area.');
+        } else if (state.mode === 'clan') {
+            const clan = String(this.adapter.localClan?.() ?? '').trim();
+            if (clan) state.clan = clan;
+            if (!state.clan && isStart && (this.adapter.kind === 'sigfix' || this.selectedOwnedIds().size > 0)) return this.message('No clan detected.');
+        }
+        return null;
+    }
+    evaluateRespawnTarget(state, position) {
+        const tries = state.attempts === 1 ? this.message('1 try') : this.message('{count} tries', { count: state.attempts });
+        if (state.mode === 'area') {
+            const sector = getMapSector(position, this.adapter?.snapshot?.()?.border ?? this.app.state.border);
+            return {
+                hit: Boolean(sector && state.areas.includes(sector)),
+                hint: sector ? `${sector} -> ${state.area}` : this.message('target {area}', { area: state.area }),
+                alreadyText: this.message('Already in {area}.', { area: state.area }),
+                successText: this.message('Spawned in {area} in {tries}!', { area: state.area, tries }),
+            };
+        }
+        const findNearest = (items) => {
+            let best = null;
+            for (const item of items) {
+                if (!Number.isFinite(item.x) || !Number.isFinite(item.y)) continue;
+                const distance = Math.hypot(position.x - item.x, position.y - item.y);
+                if (!best || distance < best.distance) best = { ...item, distance };
+            }
+            return best;
+        };
+        const border = this.adapter?.snapshot?.()?.border ?? this.app.state.border;
+        const proximityRadius =
+            border && Number.isFinite(border.width) && border.width > 0
+                ? Math.round((Math.min(border.width, Number.isFinite(border.height) && border.height > 0 ? border.height : border.width) / 5) * 0.8)
+                : 3_000;
+        if (state.mode === 'tag') {
+            const targets = this.getTagTargets();
+            if (!targets.length) return { error: this.message('Tag teammates disappeared.') };
+            const nearest = findNearest(targets);
+            if (!nearest) return { hit: false, hint: '' };
+            return {
+                hit: nearest.distance <= proximityRadius,
+                hint: nearest.nick,
+                alreadyText: this.message('Already near {target}.', { target: nearest.nick }),
+                successText: this.message('Spawned near {target} in {tries}!', { target: nearest.nick, tries }),
+            };
+        }
+        const cells = typeof this.adapter?.viewportCells === 'function' ? this.adapter.viewportCells() : [];
+        if (state.mode === 'clan') {
+            const clan = state.clan || String(this.adapter?.localClan?.() ?? '').trim();
+            if (!clan) return { error: this.message('No clan detected.') };
+            state.clan = clan;
+            const lowerClan = clan.toLowerCase();
+            const nearest = findNearest(cells.filter((c) => String(c.clan ?? '').trim().toLowerCase() === lowerClan));
+            const clanName = String(this.adapter.api?.aux?.clans?.get?.(clan) ?? '').trim();
+            const clanLabel = clanName || (!/^[a-f0-9]{24}$/i.test(clan) ? clan : 'clanmate');
+            const label = nearest?.name || clanLabel;
+            return {
+                hit: Boolean(nearest && nearest.distance <= proximityRadius),
+                hint: nearest ? label : this.message('{target} not in view', { target: clanLabel }),
+                alreadyText: this.message('Already near {target}.', { target: label }),
+                successText: this.message('Spawned near {target} in {tries}!', { target: label, tries }),
+            };
+        }
+        let targetName = state.name;
+        if (state.mode === 'top1') {
+            const leader = this.adapter?.topLeader?.();
+            if (leader?.isSelf) return { error: this.message('You are already #1.') };
+            targetName = String(leader?.name ?? '').trim();
+            if (!targetName) return { error: this.message('No #1 player name found.') };
+            state.topLeaderName = targetName;
+        }
+        const nearest = findNearest(cells.filter((c) => isLikelyNameMatch(targetName, c.name)));
+        const prefix = state.mode === 'top1' ? '#1 ' : '';
+        const matchedName = `${prefix}${nearest?.name || targetName}`;
+        return {
+            hit: Boolean(nearest),
+            hint: nearest ? matchedName : this.message('{target} not in view', { target: `${prefix}${targetName}` }),
+            alreadyText: this.message('{target} is already in view.', { target: matchedName }),
+            successText: this.message('Found {target} in {tries}!', { target: matchedName, tries }),
+        };
+    }
+    toggleRespawnNearTag() {
+        if (this.respawnNearTagState) {
+            this.stopRespawnNearTag(this.message('Cancelled.'), 'info');
+            return;
+        }
+        this.resources.children.get('fast-respawn')?.dispose();
+        const draft = { ...this.getNearTagSettings(), clan: '', topLeaderName: '', attempts: 0 };
+        const error = this.checkNearTagPreconditions(draft, true);
+        if (error) return this.showNearTagStatus(error, 'warn', false);
+        if (this.selectedOwnedIds().size > 0) {
+            const pos = this.adapter.snapshot().position;
+            if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+                const check = this.evaluateRespawnTarget(draft, pos);
+                if (check.error) return this.showNearTagStatus(check.error, 'warn', false);
+                if (check.hit) return this.showNearTagStatus(check.alreadyText, 'success', false);
+            }
+        }
+        const hostScope = this.resources.child('respawn-near-tag');
+        this.respawnNearTagState = {
+            ...draft, phase: 'idle', selectedView: this.adapter.api?.world?.selected ?? null, consecutiveNoReset: 0,
+            previousOwnedIds: new Set(), sawReset: false, newCellId: null, attemptStartedAt: 0, lastHint: '',
+            waitTimer: null, retryTimer: null, nativePlaySent: false, nativePlayTimer: null, nativeRetryTimer: null, nativeOverlayTimer: null, hostScope,
+        };
+        hostScope.add(this.adapter.on('cells-cleared', () => this.onNearTagReset()));
+        hostScope.add(this.adapter.on('play-state', (playing) => !playing && this.onNearTagReset()));
+        hostScope.add(this.adapter.on('owned-cell', (data) => this.onNearTagOwnedCell(data?.id, data?.split)));
+        hostScope.add(this.adapter.on('world-update', (snapshot) => this.onNearTagWorldUpdate(snapshot)));
+        this.runNearTagAttempt();
+    }
+    stopRespawnNearTag(message = null, tone = 'info') {
+        const state = this.respawnNearTagState;
+        this.respawnNearTagState = null;
+        if (state) {
+            this.clearNearTagTimers(state);
+            state.hostScope?.dispose();
+        }
+        if (this.adapter?.kind !== 'sigfix' && state?.attempts > 0) this.hideNativeOverlay(true);
+        if (message) this.showNearTagStatus(message, tone, false);
+        else this.clearStatusElement();
+    }
+    sendNativePlayForNearTag(state) {
+        if (!state || this.respawnNearTagState !== state || state.phase !== 'waiting_spawn') return;
+        clearTimeout(state.nativePlayTimer);
+        state.nativePlayTimer = null;
+        const playData = this.buildNativePlayData();
+        if (!playData || !this.adapter?.isReady()) return;
+        state.nativePlaySent = true;
+        this.hideNativeOverlay();
+        this.adapter.sendPlay(playData);
+        clearTimeout(state.nativeRetryTimer);
+        const latency = Number(this.adapter.snapshot?.()?.latency);
+        const retryDelay = Number.isFinite(latency) && latency > 0 ? clamp(Math.round(latency + 40), 60, 250) : 120;
+        state.nativeRetryTimer = window.setTimeout(() => {
+            if (this.respawnNearTagState !== state || state.phase !== 'waiting_spawn' || state.newCellId !== null) return;
+            state.nativeRetryTimer = null;
+            const retryData = this.buildNativePlayData();
+            if (retryData && this.adapter?.isReady()) {
+                this.hideNativeOverlay();
+                this.adapter.sendPlay(retryData);
+            }
+        }, retryDelay);
+    }
+    updateNearTagActiveStatus(state) {
+        const label =
+            state.mode === 'area'
+                ? state.area
+                : state.mode === 'top1'
+                  ? '#1'
+                  : state.mode === 'name'
+                    ? state.name
+                    : state.mode === 'clan'
+                      ? 'clanmate'
+                      : 'tag member';
+        const base = this.message('Respawning near {target} ({attempts}/{max})', { target: label, attempts: state.attempts, max: state.maxAttempts });
+        this.showNearTagStatus(state.lastHint ? `${base} - ${state.lastHint}` : base, 'active', true);
+    }
+    runNearTagAttempt() {
+        const state = this.respawnNearTagState;
+        if (!state) return;
+        this.clearNearTagTimers(state);
+        const error = this.checkNearTagPreconditions(state, false);
+        if (error) return this.stopRespawnNearTag(error, 'warn');
+        if (state.attempts >= state.maxAttempts) {
+            const msg = state.lastHint
+                ? this.message('Stopped after {max} tries ({hint}).', { max: state.maxAttempts, hint: state.lastHint })
+                : this.message('Stopped after {max} tries.', { max: state.maxAttempts });
+            return this.stopRespawnNearTag(msg, 'warn');
+        }
+        const cooldown = this.adapter.respawnCooldownRemaining?.() ?? 0;
+        if (cooldown > 0) return this.scheduleNearTagRetry(state, cooldown + 10);
+        state.attempts += 1;
+        state.phase = 'waiting_spawn';
+        state.attemptStartedAt = Date.now();
+        state.previousOwnedIds = this.selectedOwnedIds();
+        state.sawReset = state.previousOwnedIds.size === 0;
+        if (state.sawReset) state.consecutiveNoReset = 0;
+        state.newCellId = null;
+        state.nativePlaySent = false;
+        this.updateNearTagActiveStatus(state);
+        state.waitTimer = window.setTimeout(() => {
+            if (this.respawnNearTagState !== state || state.phase !== 'waiting_spawn') return;
+            state.waitTimer = null;
+            if (!state.sawReset && ++state.consecutiveNoReset >= 3 && this.adapter?.kind !== 'sigfix') {
+                return this.stopRespawnNearTag(this.message('No response to /leaveworld (check login / level 10 / cooldown).'), 'warn');
+            }
+            if (state.attempts >= state.maxAttempts) {
+                const msg = state.lastHint
+                    ? this.message('Stopped after {max} tries ({hint}).', { max: state.maxAttempts, hint: state.lastHint })
+                    : this.message('Stopped after {max} tries.', { max: state.maxAttempts });
+                return this.stopRespawnNearTag(msg, 'warn');
+            }
+            this.scheduleNearTagRetry(state, Math.max(0, state.delay - (Date.now() - state.attemptStartedAt)));
+        }, 2_500);
+
+        if (this.adapter.kind === 'sigfix') {
+            const hasPlayBlockFn = typeof this.adapter.playBlockStarted === 'function';
+            const beforePlayBlock = hasPlayBlockFn ? this.adapter.playBlockStarted() : 0;
+            const ok = this.adapter.respawn();
+            const afterPlayBlock = hasPlayBlockFn ? this.adapter.playBlockStarted() : 0;
+            if (this.respawnNearTagState !== state) return;
+            if (!ok) return this.stopRespawnNearTag(this.message('SigFixes respawn failed.'), 'warn');
+            if (hasPlayBlockFn && afterPlayBlock === beforePlayBlock) {
+                const retryCooldown = this.adapter.respawnCooldownRemaining?.() ?? 0;
+                if (retryCooldown > 0 || this.selectedScore() === 0) {
+                    this.clearNearTagTimers(state);
+                    if (retryCooldown > 0) state.attempts = Math.max(0, state.attempts - 1);
+                    return this.scheduleNearTagRetry(state, retryCooldown > 0 ? retryCooldown + 10 : Math.max(100, state.delay));
+                }
+                this.stopRespawnNearTag(this.message('Respawn blocked by SigFixes (check blockNearbyRespawns / cooldown).'), 'warn');
+            }
+            return;
+        }
+        const playData = this.buildNativePlayData();
+        const needsLeave = this.selectedScore() > 0 || state.previousOwnedIds.size > 0;
+        if (!playData) {
+            if (needsLeave) this.app.sendChat('/leaveworld');
+            state.nativePlayTimer = window.setTimeout(() => {
+                if (this.respawnNearTagState !== state || state.phase !== 'waiting_spawn') return;
+                state.nativePlayTimer = null;
+                this.clickRespawnControls();
+                this.hideNativeOverlay();
+                state.nativeOverlayTimer = window.setTimeout(() => { state.nativeOverlayTimer = null; this.hideNativeOverlay(); }, 350);
+            }, needsLeave ? 100 : 0);
+            return;
+        }
+        if (needsLeave) {
+            this.app.sendChat('/leaveworld');
+            this.hideNativeOverlay();
+            state.nativeOverlayTimer = window.setTimeout(() => { state.nativeOverlayTimer = null; this.hideNativeOverlay(); }, 80);
+            if (state.sawReset) this.sendNativePlayForNearTag(state);
+            else state.nativePlayTimer = window.setTimeout(() => { state.nativePlayTimer = null; if (!state.nativePlaySent) this.sendNativePlayForNearTag(state); }, 120);
+        } else if (!isMenuClosed() || isDeadScreenVisible()) {
+            this.clickRespawnControls();
+            this.hideNativeOverlay();
+            this.hideNativeOverlay(true);
+            state.nativePlaySent = true;
+        } else {
+            this.hideNativeOverlay();
+            this.adapter.sendPlay(playData);
+            state.nativePlaySent = true;
+        }
+    }
+    onNearTagReset() {
+        const state = this.respawnNearTagState;
+        if (!state || state.phase !== 'waiting_spawn') return;
+        if (!this.isSelectedViewUnchanged(state)) return this.stopRespawnNearTag(this.message('Stopped: switched view.'), 'warn');
+        if (this.adapter?.kind === 'sigfix' && this.selectedScore() !== 0) return;
+        const diedAfterSpawn = state.newCellId !== null;
+        state.sawReset = true;
+        state.consecutiveNoReset = 0;
+        if (diedAfterSpawn) {
+            state.newCellId = null;
+            this.clearNearTagTimers(state);
+            if (this.adapter?.kind !== 'sigfix') this.hideNativeOverlay(true);
+            this.scheduleNearTagRetry(state, Math.max(0, state.delay - (Date.now() - state.attemptStartedAt)));
+            return;
+        }
+        if (this.adapter?.kind !== 'sigfix') {
+            this.hideNativeOverlay(true);
+            if (!state.nativePlaySent) this.sendNativePlayForNearTag(state);
+        }
+    }
+    resolveNearTagNewCellPosition(state) {
+        if (state.newCellId === null) return null;
+        if (this.adapter?.kind === 'sigfix') {
+            const view = this.adapter.api?.world?.selected;
+            const cell = this.adapter.api?.world?.cells?.get?.(state.newCellId);
+            if (!cell || this.adapter.isCellAlive?.(view, cell) === false) return null;
+            if (typeof this.adapter.cellPosition === 'function') return this.adapter.cellPosition(view, cell);
+            return Number.isFinite(cell.tx) && Number.isFinite(cell.ty) ? { x: cell.tx, y: cell.ty } : null;
+        }
+        const cell = this.adapter?.protocol?.cells?.get?.(state.newCellId);
+        return cell && Number.isFinite(cell.x) && Number.isFinite(cell.y) ? { x: cell.x, y: cell.y } : null;
+    }
+    onNearTagOwnedCell(id, split) {
+        const state = this.respawnNearTagState;
+        if (!state || state.phase !== 'waiting_spawn') return;
+        if (!this.isSelectedViewUnchanged(state)) return this.stopRespawnNearTag(this.message('Stopped: switched view.'), 'warn');
+        if (id == null || (this.adapter?.kind === 'sigfix' && !this.selectedOwnedIds().has(id))) return;
+        if (state.previousOwnedIds.has(id) || (!state.sawReset && split && state.previousOwnedIds.size > 0)) return;
+        state.newCellId = id;
+        state.sawReset = true;
+        state.consecutiveNoReset = 0;
+        if (this.adapter?.kind !== 'sigfix') this.hideNativeOverlay(true);
+        clearTimeout(state.nativeRetryTimer);
+        clearTimeout(state.nativePlayTimer);
+        state.nativeRetryTimer = state.nativePlayTimer = null;
+        if (state.mode === 'tag' || state.mode === 'area') {
+            const pos = this.resolveNearTagNewCellPosition(state);
+            if (pos) this.evaluateNearTagPosition(state, pos);
+        }
+    }
+    onNearTagWorldUpdate(snapshot) {
+        const state = this.respawnNearTagState;
+        if (!state || state.phase !== 'waiting_spawn') return;
+        if (!this.isSelectedViewUnchanged(state)) return this.stopRespawnNearTag(this.message('Stopped: switched view.'), 'warn');
+        if (state.newCellId === null && state.sawReset && snapshot?.ownedCount > 0) {
+            for (const id of this.selectedOwnedIds()) {
+                if (!state.previousOwnedIds.has(id)) { state.newCellId = id; break; }
+            }
+        }
+        if (state.newCellId === null) return;
+        let position = this.resolveNearTagNewCellPosition(state);
+        if (!position && this.adapter?.kind !== 'sigfix' && state.sawReset && Number.isFinite(snapshot?.position?.x) && Number.isFinite(snapshot?.position?.y)) {
+            position = { x: snapshot.position.x, y: snapshot.position.y };
+        }
+        if (position) this.evaluateNearTagPosition(state, position);
+    }
+    evaluateNearTagPosition(state, position) {
+        if (!state || this.respawnNearTagState !== state || state.phase !== 'waiting_spawn') return;
+        state.consecutiveNoReset = 0;
+        this.clearNearTagTimers(state);
+        const result = this.evaluateRespawnTarget(state, position);
+        if (result.error) return this.stopRespawnNearTag(result.error, 'warn');
+        state.lastHint = result.hint || '';
+        if (result.hit) {
+            this.stopRespawnNearTag(result.successText, 'success');
+            this.hideNativeOverlay();
+            this.hideNativeOverlay(true);
+            return;
+        }
+        if (state.attempts >= state.maxAttempts) {
+            const msg = state.lastHint
+                ? this.message('Reached max attempts ({max}) ({hint}).', { max: state.maxAttempts, hint: state.lastHint })
+                : this.message('Reached max attempts ({max}).', { max: state.maxAttempts });
+            return this.stopRespawnNearTag(msg, 'warn');
+        }
+        this.updateNearTagActiveStatus(state);
+        this.scheduleNearTagRetry(state, Math.max(0, state.delay - (Date.now() - state.attemptStartedAt)));
+    }
+    clearStatusElement() {
+        if (this.statusHideTimer !== null) clearTimeout(this.statusHideTimer);
+        this.statusHideTimer = null;
+        this.statusEl?.remove();
+        this.statusEl = null;
+    }
+    showNearTagStatus(text, tone = 'info', cancellable = false) {
+        clearTimeout(this.statusHideTimer);
+        this.statusHideTimer = null;
+        if (!this.statusEl?.isConnected) {
+            const el = createElement('div', { attributes: { id: 'sigmod-rnt-status', role: 'status', 'aria-live': 'polite' } });
+            const cancel = createElement('button', { className: 'rnt-cancel', attributes: { type: 'button', 'aria-label': this.message('Cancel respawn loop') } });
+            cancel.innerHTML = icon('close', 14);
+            cancel.addEventListener('click', () => this.respawnNearTagState && this.stopRespawnNearTag(this.message('Cancelled.'), 'info'));
+            el.append(createElement('span', { className: 'rnt-text' }), cancel);
+            document.body.append(el);
+            this.statusEl = el;
+        }
+        const el = this.statusEl;
+        el.dataset.tone = tone;
+        const label = el.querySelector('.rnt-text');
+        if (label) label.textContent = String(text ?? '');
+        const cancel = el.querySelector('.rnt-cancel');
+        if (cancel instanceof HTMLButtonElement) {
+            cancel.hidden = !cancellable;
+            cancel.setAttribute('aria-label', this.message('Cancel respawn loop'));
+        }
+        if (tone !== 'active') {
+            this.statusHideTimer = window.setTimeout(() => {
+                this.statusHideTimer = null;
+                if (this.statusEl === el) { el.remove(); this.statusEl = null; }
+            }, 3_000);
+        }
+    }
     cleanupRuntimeState() {
         this.stopFeeding();
         this.releaseLock();
+        this.stopRespawnNearTag();
+        if (this.nativeOverlayDeferredTimer !== null) {
+            clearTimeout(this.nativeOverlayDeferredTimer);
+            this.nativeOverlayDeferredTimer = null;
+        }
+        this.resources.children.get('fast-respawn')?.dispose();
+    }
+    destroy() {
+        this.cleanupRuntimeState();
+        this.clearStatusElement();
+        super.destroy();
     }
 }
 class SessionController extends FeatureController {

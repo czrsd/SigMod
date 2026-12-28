@@ -49,6 +49,10 @@ class SocketController {
                 color: m.color,
                 isAlive: m.isAlive,
                 ping: m.ping,
+                position:
+                    m.position.x !== null && m.position.y !== null
+                        ? { x: m.position.x, y: m.position.y, updatedAt: m.positionUpdatedAt }
+                        : null,
             };
         });
         for (const member of members) member.send({ type: 'tag-members', content });
@@ -56,7 +60,7 @@ class SocketController {
 
     private notifyTagDeparture(s: socket, tag: string, server: string): void {
         this.sendToTag({ type: 'leave-tag', content: { id: s.sid } }, tag, s.sid, server);
-        this.sendToTag({ type: 'minimap-data', content: { sid: s.sid, nick: s.nick, x: null, y: null } }, tag, s.sid, server);
+        this.sendToTag({ type: 'minimap-data', content: { sid: s.sid, nick: s.nick, x: null, y: null, updatedAt: null } }, tag, s.sid, server);
         this.syncTagRoom(tag, server);
     }
 
@@ -123,6 +127,8 @@ class SocketController {
             }
         }
 
+        s.position = { x: null, y: null };
+        s.positionUpdatedAt = null;
         s.server = newServer;
 
         let newServerSet = this.serverRooms.get(newServer);
@@ -176,6 +182,8 @@ class SocketController {
             this.syncTagRoom(newTag, s.server);
         } else {
             s.tagIndex = null;
+            s.position = { x: null, y: null };
+            s.positionUpdatedAt = null;
             s.send({ type: 'tag-members', content: [] });
         }
     }

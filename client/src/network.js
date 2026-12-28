@@ -165,6 +165,30 @@ class HostAdapter extends Emitter {
             playerCount: null,
         };
     }
+    ownedIds() {
+        return new Set();
+    }
+    selectedOwnedIds() {
+        return this.ownedIds();
+    }
+    selectedScore() {
+        return this.snapshot().score;
+    }
+    isRespawnable() {
+        return false;
+    }
+    respawnCooldownRemaining() {
+        return 0;
+    }
+    topLeader() {
+        return null;
+    }
+    viewportCells() {
+        return [];
+    }
+    localClan() {
+        return '';
+    }
     sendPlay() {
         return false;
     }
@@ -189,6 +213,7 @@ class LeaderboardTracker {
         this.emit = emit;
         this.top10StartedAt = null;
         this.firstStartedAt = null;
+        this.topLeader = null;
     }
     finishTimer(property, key, now) {
         const startedAt = this[property];
@@ -222,13 +247,16 @@ class LeaderboardTracker {
     decodePosition(reader) {
         const count = reader.uint32LE();
         let position = null;
+        let topLeader = null;
         for (let index = 0; index < count && index < 1_000; index += 1) {
             const isPlayer = Boolean(reader.uint32LE());
-            reader.utf8z();
+            const name = reader.utf8z().replace(/^\{[^}]*\}/, '');
             const entryPosition = reader.uint32LE();
             reader.uint32LE();
+            if (index === 0) topLeader = { name, isSelf: isPlayer };
             if (isPlayer) position = entryPosition;
         }
+        this.topLeader = topLeader;
         this.recordPosition(position);
     }
     decodeText(reader) {
@@ -247,6 +275,7 @@ const PROTOCOL_EVENTS = [
     'packet',
     'owned-cell',
     'play-state',
+    'cells-cleared',
     'play-sent',
     'border',
     'chat',
@@ -362,10 +391,16 @@ class NativeProtocol extends Emitter {
         this.snapshotCache = null;
         this.cachedPosition = null;
         this.snapshotDirty = true;
+        this.lastPlayState = false;
         const protocol = this;
         const sendFacade = function (data) {
             if (protocol.opcodes.ready && (data instanceof ArrayBuffer || ArrayBuffer.isView(data))) {
-                const view = data instanceof Uint8Array ? data : new Uint8Array(data.buffer || data);
+                const view =
+                    data instanceof Uint8Array
+                        ? data
+                        : ArrayBuffer.isView(data)
+                          ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+                          : new Uint8Array(data);
                 if (view.length > 2 && view[0] === protocol.opcodes.encode(OPCODE.play)) {
                     try {
                         const jsonStr = decoder.decode(view.subarray(1, view.length - 1));
@@ -513,14 +548,22 @@ class NativeProtocol extends Emitter {
                 this.owned.add(id);
                 this.snapshotDirty = true;
                 this.emit('owned-cell', { id, split: wasPlaying });
-                this.emit('play-state', true);
+                syncPlayState(this, true);
                 break;
             }
+            case 0x12:
+                this.owned.clear();
+                this.cells.clear();
+                this.snapshotDirty = true;
+                this.resetMatchTracking();
+                this.emit('cells-cleared');
+                syncPlayState(this, false);
+                break;
             case 0x14:
                 this.owned.clear();
                 this.snapshotDirty = true;
                 this.resetMatchTracking();
-                this.emit('play-state', false);
+                syncPlayState(this, false);
                 break;
             case OPCODE.move:
                 this.decodeWorld(reader);
@@ -641,7 +684,7 @@ class NativeProtocol extends Emitter {
         let count = 0;
         for (const id of this.owned) {
             const cell = this.cells.get(id);
-            if (!cell || cell.pellet || cell.eject) continue;
+            if (!cell || (!this.owned.has(id) && (cell.pellet || cell.eject))) continue;
             score += (cell.radius * cell.radius) / 100;
             x += cell.x;
             y += cell.y;
@@ -827,6 +870,37 @@ class NativeHostAdapter extends HostAdapter {
             playerCount: this.protocol?.playerCount ?? null,
         };
     }
+    ownedIds() {
+        return new Set(this.protocol?.owned ?? []);
+    }
+    isRespawnable() {
+        return Boolean(this.isReady() && this.snapshot().score < 5_500);
+    }
+    respawnCooldownRemaining() {
+        return 0;
+    }
+    topLeader() {
+        return this.protocol?.leaderboard?.topLeader ?? null;
+    }
+    localClan() {
+        const protocol = this.protocol;
+        if (!protocol) return '';
+        for (const id of protocol.owned) {
+            const clan = protocol.cells.get(id)?.clan;
+            if (clan) return clan;
+        }
+        return '';
+    }
+    viewportCells() {
+        const protocol = this.protocol;
+        if (!protocol) return [];
+        const out = [];
+        for (const [id, cell] of protocol.cells) {
+            if (protocol.owned.has(id) || cell.pellet || cell.eject) continue;
+            out.push({ x: cell.x, y: cell.y, name: cell.name || '', clan: cell.clan || '' });
+        }
+        return out;
+    }
     sendPlay(data) {
         return this.protocol?.sendPlay(data) ?? false;
     }
@@ -855,6 +929,7 @@ class SigFixHostAdapter extends HostAdapter {
         this.leaderboard = new LeaderboardTracker((type, payload) => this.emit(type, payload));
         this.killedPlayers = new Set();
         this.lastOwnedCount = 0;
+        this.lastPlayState = false;
         this.emitRawLeaderboard = true;
         this.snapshotCache = null;
         this.snapshotDirty = true;
@@ -956,6 +1031,12 @@ class SigFixHostAdapter extends HostAdapter {
                     this.lastOwnedCount = snapshot.ownedCount;
                     break;
                 }
+                case 0x12:
+                    this.invalidateSnapshot();
+                    this.lastOwnedCount = 0;
+                    this.emit('cells-cleared');
+                    syncPlayState(this, false);
+                    break;
                 case 0x14:
                     this.invalidateSnapshot();
                     this.killedPlayers.clear();
@@ -977,6 +1058,78 @@ class SigFixHostAdapter extends HostAdapter {
         }
         return ids;
     }
+    selectedOwnedIds() {
+        return new Set(this.api.world?.views?.get?.(this.api.world?.selected)?.owned ?? []);
+    }
+    selectedScore() {
+        const v = this.api.world?.selected;
+        const s = Number(this.api.world?.score?.(v));
+        return Number.isFinite(s) && s > 0 ? s : 0;
+    }
+    isRespawnable() {
+        if (!this.isReady()) return false;
+        const view = this.api.world?.selected;
+        if (view === undefined || view === this.api.world?.viewId?.spectate) return false;
+        if (!this.api.world?.views?.get?.(view)) return false;
+        if (typeof this.api.net?.respawnable === 'function') {
+            try {
+                return Boolean(this.api.net.respawnable(view));
+            } catch (error) {
+                this.logger.warnOnce('sigfix-respawnable', 'Unable to check SigFix respawnable state', error);
+                return false;
+            }
+        }
+        return this.selectedScore() < 5_500;
+    }
+    playBlockStarted() {
+        const view = this.api.world?.selected;
+        const connection = this.api.net?.connections?.get?.(view);
+        const started = Number(connection?.playBlock?.started);
+        return Number.isFinite(started) ? started : 0;
+    }
+    respawnCooldownRemaining() {
+        const view = this.api.world?.selected;
+        const connection = this.api.net?.connections?.get?.(view);
+        if (!connection?.playBlock) return 0;
+        const started = Number(connection.playBlock.started);
+        if (!Number.isFinite(started) || started <= 0) return 0;
+        return Math.max(0, 750 - (performance.now() - started));
+    }
+    topLeader() {
+        const entry = this.api.world?.views?.get?.(this.api.world?.selected)?.leaderboard?.[0];
+        if (entry) {
+            if (typeof entry === 'string') return { name: entry.replace(/^\{[^}]*\}/, ''), isSelf: false };
+            return {
+                name: String(entry.name ?? '').replace(/^\{[^}]*\}/, ''),
+                isSelf: Boolean(entry.isSelf ?? entry.isPlayer ?? entry.me),
+            };
+        }
+        return this.leaderboard?.topLeader ?? null;
+    }
+    localClan() {
+        const auxClan = this.api.aux?.userData?.clan;
+        if (typeof auxClan === 'string' && auxClan.trim()) return auxClan.trim();
+        const view = this.api.world?.selected;
+        const owned = this.api.world?.views?.get?.(view)?.owned;
+        for (const id of owned ?? []) {
+            const cell = this.api.world.cells.get(id);
+            if (cell && this.isCellAlive(view, cell) && cell.clan) return cell.clan;
+        }
+        return '';
+    }
+    viewportCells() {
+        const view = this.api.world?.selected;
+        const ownedIds = this.selectedOwnedIds();
+        const out = [];
+        for (const [id, cell] of this.api.world.cells) {
+            if (ownedIds.has(id) || !this.isCellAlive(view, cell)) continue;
+            if (cell.tr <= 40) continue;
+            const position = this.cellPosition(view, cell);
+            if (!position) continue;
+            out.push({ x: position.x, y: position.y, name: cell.name || '', clan: cell.clan || '' });
+        }
+        return out;
+    }
     ownedHashes(ownedIds = this.ownedIds()) {
         const hashes = new Set();
         for (const id of ownedIds) {
@@ -984,6 +1137,15 @@ class SigFixHostAdapter extends HostAdapter {
             if (hash !== undefined && hash !== null) hashes.add(hash);
         }
         return hashes;
+    }
+    isCellAlive(view, cell) {
+        if (!cell) return false;
+        if (cell.deadAt) return false;
+        const record = cell[view];
+        if (record instanceof Float32Array && record.length >= 52) {
+            if (!record[48] || record[49]) return false;
+        }
+        return true;
     }
     cellPosition(view, cell) {
         const legacyFrame = cell?.views?.get?.(view)?.frames?.[0];
@@ -997,7 +1159,7 @@ class SigFixHostAdapter extends HostAdapter {
         let count = 0;
         for (const id of owned ?? []) {
             const cell = this.api.world.cells.get(id);
-            if (!cell) continue;
+            if (!this.isCellAlive(view, cell)) continue;
             const position = this.cellPosition(view, cell);
             if (!position) continue;
             x += position.x;
@@ -1111,7 +1273,8 @@ class SigFixHostAdapter extends HostAdapter {
     respawn() {
         return this.runReadyAction('sigfix-respawn', 'Unable to respawn through SigFix API', () => {
             const view = this.api.world?.selected;
-            if (view === undefined) return false;
+            if (view === undefined || view === this.api.world?.viewId?.spectate) return false;
+            if (!this.api.world?.views?.get?.(view)) return false;
             const name = typeof this.api.input?.name === 'function' ? this.api.input.name(view) : '';
             const playData = typeof this.api.input?.playData === 'function' ? this.api.input.playData(name, false) : { name, skin: '' };
             if (typeof this.api.net?.respawn === 'function') {
@@ -1119,6 +1282,19 @@ class SigFixHostAdapter extends HostAdapter {
                 return true;
             }
             if (typeof this.api.net?.play === 'function') {
+                if (this.selectedScore() > 0 && typeof this.api.net?.chat === 'function') {
+                    this.api.net.chat('/leaveworld', view);
+                    this.api.net.play(view, playData);
+                    this.resources.timeout(() => {
+                        if (!this.isReady() || this.api.world?.selected !== view) return;
+                        try {
+                            this.api.net.play(view, playData);
+                        } catch (error) {
+                            this.logger.warnOnce('sigfix-respawn-retry', 'Unable to send delayed SigFix play packet', error);
+                        }
+                    }, 60);
+                    return true;
+                }
                 this.api.net.play(view, playData);
                 return true;
             }

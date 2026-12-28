@@ -18,6 +18,10 @@
             "type": "nullableString",
             "default": "b"
         },
+        "macros.keys.respawnNearTag": {
+            "type": "nullableString",
+            "default": null
+        },
         "macros.keys.ping": {
             "type": "nullableString",
             "default": "r"
@@ -293,6 +297,26 @@
         "settings.autoRespawn": {
             "type": "boolean",
             "default": false
+        },
+        "settings.respawnNearMode": {
+            "type": "string",
+            "default": "tag"
+        },
+        "settings.respawnNearName": {
+            "type": "string",
+            "default": ""
+        },
+        "settings.respawnNearArea": {
+            "type": "string",
+            "default": "C3"
+        },
+        "settings.respawnNearTagMaxAttempts": {
+            "type": "number",
+            "default": 150
+        },
+        "settings.respawnNearTagDelay": {
+            "type": "number",
+            "default": 50
         },
         "settings.playTimer": {
             "type": "boolean",

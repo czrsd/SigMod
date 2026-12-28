@@ -93,14 +93,30 @@ const sendPing = (data: PingData, socket: socket) => {
 };
 
 const updateMinimap = (data: minimapData, socket: socket) => {
-    if (!socket.tag || !socket.server) return;
+    if (!socket.tag || !socket.server || !data || typeof data !== 'object') return;
 
-    const { x, y } = data;
+    let x: number | null;
+    let y: number | null;
+    let updatedAt: number | null;
+
+    if (data.x === null && data.y === null) {
+        x = null;
+        y = null;
+        updatedAt = null;
+    } else {
+        if (typeof data.x !== 'number' || typeof data.y !== 'number' || !Number.isFinite(data.x) || !Number.isFinite(data.y) || Math.abs(data.x) > 1_000_000 || Math.abs(data.y) > 1_000_000) {
+            return;
+        }
+        x = data.x;
+        y = data.y;
+        updatedAt = Date.now();
+    }
 
     socket.position = {
         x,
         y,
     };
+    socket.positionUpdatedAt = updatedAt;
 
     const sockets = wsHandler.getTagMembersOnServer(socket.tag, socket.server, socket.sid);
 
@@ -112,6 +128,7 @@ const updateMinimap = (data: minimapData, socket: socket) => {
                 y,
                 nick: socket.nick,
                 sid: socket.sid,
+                updatedAt,
             },
         });
     }

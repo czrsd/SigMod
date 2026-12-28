@@ -10,8 +10,9 @@ export type PingData = {
 };
 
 export type minimapData = {
-    x: number;
-    y: number;
-    nick: string;
-    sid: string;
+    x: number | null;
+    y: number | null;
+    nick?: string;
+    sid?: string;
+    updatedAt?: number | null;
 };

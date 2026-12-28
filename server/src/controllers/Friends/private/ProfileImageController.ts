@@ -64,10 +64,11 @@ class ProfileImageController {
                 }
             }
 
+            const publicBaseUrl = (process.env.PUBLIC_BASE_URL || 'https://mod.czrsd.com').replace(/\/+$/, '');
             const imageURL =
                 process.env.NODE_ENV === 'development'
                     ? `http://localhost:${process.env.PORT || 3001}/profiles/${fileName}`
-                    : `https://mod.czrsd.com/profiles/${fileName}`;
+                    : `${publicBaseUrl}/profiles/${fileName}`;
 
             await AccountModel.updateOne({ _id: userId }, { $set: { imageURL } });
 

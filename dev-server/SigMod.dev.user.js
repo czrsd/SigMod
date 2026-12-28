@@ -28,7 +28,7 @@
 // @name:zh-CN   SigMod DEV - Sigmally 与 Agar.io 模组
 // @name:zh-TW   SigMod DEV - Sigmally 與 Agar.io 模組
 //
-// @version      11.0.2.1-dev
+// @version      11.0.3-dev
 //
 // @description     Advanced Sigmally mod: Rapid feed macro, split tricks, live teammate radar, freeze line-splits, mouse macros & instant respawn.
 // @description:de  Erweiterter Sigmally-Mod: Rapid-Feed-Makro, Split-Tricks, Teammate-Party-Radar, Freeze-Linesplits, Maus-Makros und Instant-Respawn.
@@ -75,18 +75,18 @@
     'use strict';
     const SIGMOD_DEV = {
         enabled: true,
-        cssUrl: 'http://localhost:8787/sigmod.css',
+        cssUrl: 'https://mod.czrsd.com/dev/sigmod.css',
         productionCssUrl: 'https://czrsd.com/static/sigmod/v11/sigmod.css',
-        localeUrl: 'http://localhost:8787/locales',
+        localeUrl: 'https://mod.czrsd.com/dev/locales',
         productionLocaleUrl: 'https://czrsd.com/static/sigmod/v11/locales',
-        apiUrl: 'http://localhost:3001/api/v5',
+        apiUrl: 'https://mod.czrsd.com/dev/api/v5',
         productionApiUrl: 'https://mod.czrsd.com/api/v5',
-        socketUrl: 'ws://localhost:3001/ws/v5',
+        socketUrl: 'wss://mod.czrsd.com/dev/ws/v5',
         productionSocketUrl: 'wss://mod.czrsd.com/ws/v5',
     };
     const BUILD = {
         version: 11,
-        release: '11.0.2.1',
+        release: '11.0.3',
         serverVersion: '5.0.0',
         settingsVersion: 3,
     };
@@ -140,6 +140,7 @@
             keys: {
                 rapidFeed: 'w',
                 respawn: 'b',
+                respawnNearTag: null,
                 ping: 'r',
                 location: 'y',
                 splits: {
@@ -221,6 +222,11 @@
             pingDuration: 2e3,
             savedNames: [],
             autoRespawn: false,
+            respawnNearMode: 'tag',
+            respawnNearName: '',
+            respawnNearArea: 'C3',
+            respawnNearTagMaxAttempts: 150,
+            respawnNearTagDelay: 50,
             playTimer: false,
             mouseTracker: false,
             autoClaimCoins: false,
@@ -278,9 +284,9 @@
     };
     const ICONS = {
         close: {
-            viewBox: '0 0 1024 1024',
+            viewBox: '0 0 24 24',
             content:
-                '<path fill="currentColor" d="M764.288 214.592 512 466.88 259.712 214.592a31.936 31.936 0 0 0-45.12 45.12L466.752 512 214.528 764.224a31.936 31.936 0 1 0 45.12 45.184L512 557.184l252.288 252.288a31.936 31.936 0 0 0 45.12-45.12L557.12 512.064l252.288-252.352a31.936 31.936 0 1 0-45.12-45.184z"></path>',
+                '<path d="M18 6L6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
         },
         arrowLeft: {
             viewBox: '0 0 24 24',
@@ -626,6 +632,7 @@
     const ALL_KEYBIND_DEFINITIONS = [
         { path: 'macros.keys.rapidFeed', label: 'Rapid Feed' },
         { path: 'macros.keys.respawn', label: 'Respawn' },
+        { path: 'macros.keys.respawnNearTag', label: 'Respawn near X' },
         { path: 'macros.keys.ping', label: 'Ping' },
         { path: 'macros.keys.location', label: 'Send location' },
         { path: 'macros.keys.splits.double', label: 'Double split' },
@@ -870,6 +877,120 @@
     function calculateLuminance(r, g, b) {
         return (Number(r) || 0) * 0.299 + (Number(g) || 0) * 0.587 + (Number(b) || 0) * 0.114;
     }
+    const MAP_AREAS = Array.from({ length: 25 }, (_, i) => `${String.fromCharCode(65 + (i % 5))}${Math.floor(i / 5) + 1}`);
+    const parseMapAreas = (raw) => {
+        const valid = /* @__PURE__ */ new Set();
+        for (const part of String(raw ?? '').split(',')) {
+            const area = part.trim().toUpperCase();
+            if (MAP_AREAS.includes(area)) valid.add(area);
+        }
+        return MAP_AREAS.filter((area) => valid.has(area));
+    };
+    const getMapSector = (position, border) => {
+        if (!position || !border || !Number.isFinite(border.width) || border.width <= 0) return null;
+        const height = Number.isFinite(border.height) && border.height > 0 ? border.height : border.width;
+        const col = Math.floor((position.x - border.left) / (border.width / 5));
+        const row = Math.floor((position.y - border.top) / (height / 5));
+        return col >= 0 && col < 5 && row >= 0 && row < 5 ? `${String.fromCharCode(65 + col)}${row + 1}` : null;
+    };
+    const CONFUSABLE_MAP = {
+        а: 'a',
+        с: 'c',
+        е: 'e',
+        о: 'o',
+        р: 'p',
+        х: 'x',
+        у: 'y',
+        і: 'i',
+        ј: 'j',
+        к: 'k',
+        м: 'm',
+        н: 'h',
+        т: 't',
+        в: 'b',
+        г: 'r',
+        з: 'e',
+        ѕ: 's',
+        ѵ: 'v',
+        '\u051D': 'w',
+        '\u04CF': 'l',
+        п: 'n',
+        д: 'd',
+        α: 'a',
+        β: 'b',
+        ε: 'e',
+        ζ: 'z',
+        η: 'n',
+        ι: 'i',
+        κ: 'k',
+        μ: 'm',
+        ν: 'v',
+        ο: 'o',
+        ρ: 'p',
+        τ: 't',
+        υ: 'u',
+        χ: 'x',
+        0: 'o',
+        1: 'l',
+        3: 'e',
+        4: 'a',
+        5: 's',
+        7: 't',
+        8: 'b',
+        '@': 'a',
+        $: 's',
+        '!': 'i',
+        '|': 'l',
+        ł: 'l',
+        ø: 'o',
+        ı: 'i',
+        ß: 'ss',
+        æ: 'ae',
+        œ: 'oe',
+    };
+    const foldPlayerName = (raw) => {
+        const stripped = String(raw ?? '')
+            .replace(/^\{[^}]*\}/, '')
+            .normalize('NFKD')
+            .replace(/[\u0300-\u036f\u200b-\u200f\u202a-\u202e\ufeff\u00ad]/g, '')
+            .toLowerCase();
+        let out = '';
+        for (const ch of stripped) out += CONFUSABLE_MAP[ch] ?? ch;
+        return out.replace(/[^a-z0-9]/g, '');
+    };
+    const levenshteinWithin = (a, b, limit) => {
+        if (Math.abs(a.length - b.length) > limit) return false;
+        const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+        for (let i = 1; i <= a.length; i += 1) {
+            let diag = prev[0];
+            let rowMin = i;
+            prev[0] = i;
+            for (let j = 1; j <= b.length; j += 1) {
+                const next = prev[j];
+                prev[j] = a[i - 1] === b[j - 1] ? diag : Math.min(diag, prev[j], prev[j - 1]) + 1;
+                diag = next;
+                if (prev[j] < rowMin) rowMin = prev[j];
+            }
+            if (rowMin > limit) return false;
+        }
+        return prev[b.length] <= limit;
+    };
+    const isLikelyNameMatch = (query, candidate) => {
+        const q = foldPlayerName(query);
+        const c = foldPlayerName(candidate);
+        if (!q || !c) return false;
+        if (q === c || (q.length >= 2 && c.includes(q)) || (c.length >= 3 && q.startsWith(c))) return true;
+        const limit = q.length <= 3 ? 0 : q.length <= 6 ? 1 : Math.floor(q.length * 0.3);
+        if (limit === 0) return false;
+        if (levenshteinWithin(q, c, limit)) return true;
+        if (c.length > q.length) {
+            for (let i = 0; i <= c.length - q.length; i += 1) {
+                if (levenshteinWithin(q, c.slice(i, i + q.length), limit)) return true;
+            }
+            if (levenshteinWithin(q, c.slice(0, q.length + 1), limit)) return true;
+        }
+        return false;
+    };
     class MatchHistoryStore {
         constructor(logger) {
             this.logger = logger;
@@ -1723,6 +1844,26 @@
                 value.themes[key] = normalizeBoolean(value.themes[key], this.defaults.themes[key]);
             }
             value.settings.pingDuration = clamp(Number(value.settings.pingDuration) || 2e3, 250, 3e4);
+            value.settings.respawnNearTagMaxAttempts = clamp(
+                typeof value.settings.respawnNearTagMaxAttempts === 'number' && Number.isFinite(value.settings.respawnNearTagMaxAttempts)
+                    ? Math.trunc(value.settings.respawnNearTagMaxAttempts)
+                    : 150,
+                1,
+                500
+            );
+            value.settings.respawnNearTagDelay = clamp(
+                typeof value.settings.respawnNearTagDelay === 'number' && Number.isFinite(value.settings.respawnNearTagDelay)
+                    ? Math.round(value.settings.respawnNearTagDelay)
+                    : 50,
+                50,
+                2e3
+            );
+            if (!['tag', 'clan', 'name', 'top1', 'area'].includes(value.settings.respawnNearMode)) {
+                value.settings.respawnNearMode = 'tag';
+            }
+            value.settings.respawnNearName =
+                typeof value.settings.respawnNearName === 'string' ? value.settings.respawnNearName.slice(0, 50) : '';
+            value.settings.respawnNearArea = parseMapAreas(value.settings.respawnNearArea).join(',');
             const defaultPartyX = 10;
             const defaultPartyY = 85;
             const currentPartyX = Number(value.settings.partyPanel?.x);
@@ -2815,6 +2956,30 @@
                 playerCount: null,
             };
         }
+        ownedIds() {
+            return /* @__PURE__ */ new Set();
+        }
+        selectedOwnedIds() {
+            return this.ownedIds();
+        }
+        selectedScore() {
+            return this.snapshot().score;
+        }
+        isRespawnable() {
+            return false;
+        }
+        respawnCooldownRemaining() {
+            return 0;
+        }
+        topLeader() {
+            return null;
+        }
+        viewportCells() {
+            return [];
+        }
+        localClan() {
+            return '';
+        }
         sendPlay() {
             return false;
         }
@@ -2839,6 +3004,7 @@
             this.emit = emit;
             this.top10StartedAt = null;
             this.firstStartedAt = null;
+            this.topLeader = null;
         }
         finishTimer(property, key, now) {
             const startedAt = this[property];
@@ -2872,13 +3038,16 @@
         decodePosition(reader) {
             const count = reader.uint32LE();
             let position = null;
+            let topLeader = null;
             for (let index = 0; index < count && index < 1e3; index += 1) {
                 const isPlayer = Boolean(reader.uint32LE());
-                reader.utf8z();
+                const name = reader.utf8z().replace(/^\{[^}]*\}/, '');
                 const entryPosition = reader.uint32LE();
                 reader.uint32LE();
+                if (index === 0) topLeader = { name, isSelf: isPlayer };
                 if (isPlayer) position = entryPosition;
             }
+            this.topLeader = topLeader;
             this.recordPosition(position);
         }
         decodeText(reader) {
@@ -2897,6 +3066,7 @@
         'packet',
         'owned-cell',
         'play-state',
+        'cells-cleared',
         'play-sent',
         'border',
         'chat',
@@ -3011,10 +3181,16 @@
             this.snapshotCache = null;
             this.cachedPosition = null;
             this.snapshotDirty = true;
+            this.lastPlayState = false;
             const protocol = this;
             const sendFacade = function (data) {
                 if (protocol.opcodes.ready && (data instanceof ArrayBuffer || ArrayBuffer.isView(data))) {
-                    const view = data instanceof Uint8Array ? data : new Uint8Array(data.buffer || data);
+                    const view =
+                        data instanceof Uint8Array
+                            ? data
+                            : ArrayBuffer.isView(data)
+                              ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+                              : new Uint8Array(data);
                     if (view.length > 2 && view[0] === protocol.opcodes.encode(OPCODE.play)) {
                         try {
                             const jsonStr = decoder.decode(view.subarray(1, view.length - 1));
@@ -3166,14 +3342,22 @@
                     this.owned.add(id);
                     this.snapshotDirty = true;
                     this.emit('owned-cell', { id, split: wasPlaying });
-                    this.emit('play-state', true);
+                    syncPlayState(this, true);
                     break;
                 }
+                case 18:
+                    this.owned.clear();
+                    this.cells.clear();
+                    this.snapshotDirty = true;
+                    this.resetMatchTracking();
+                    this.emit('cells-cleared');
+                    syncPlayState(this, false);
+                    break;
                 case 20:
                     this.owned.clear();
                     this.snapshotDirty = true;
                     this.resetMatchTracking();
-                    this.emit('play-state', false);
+                    syncPlayState(this, false);
                     break;
                 case OPCODE.move:
                     this.decodeWorld(reader);
@@ -3294,7 +3478,7 @@
             let count = 0;
             for (const id of this.owned) {
                 const cell = this.cells.get(id);
-                if (!cell || cell.pellet || cell.eject) continue;
+                if (!cell || (!this.owned.has(id) && (cell.pellet || cell.eject))) continue;
                 score += (cell.radius * cell.radius) / 100;
                 x += cell.x;
                 y += cell.y;
@@ -3479,6 +3663,37 @@
                 playerCount: this.protocol?.playerCount ?? null,
             };
         }
+        ownedIds() {
+            return new Set(this.protocol?.owned ?? []);
+        }
+        isRespawnable() {
+            return Boolean(this.isReady() && this.snapshot().score < 5500);
+        }
+        respawnCooldownRemaining() {
+            return 0;
+        }
+        topLeader() {
+            return this.protocol?.leaderboard?.topLeader ?? null;
+        }
+        localClan() {
+            const protocol = this.protocol;
+            if (!protocol) return '';
+            for (const id of protocol.owned) {
+                const clan = protocol.cells.get(id)?.clan;
+                if (clan) return clan;
+            }
+            return '';
+        }
+        viewportCells() {
+            const protocol = this.protocol;
+            if (!protocol) return [];
+            const out = [];
+            for (const [id, cell] of protocol.cells) {
+                if (protocol.owned.has(id) || cell.pellet || cell.eject) continue;
+                out.push({ x: cell.x, y: cell.y, name: cell.name || '', clan: cell.clan || '' });
+            }
+            return out;
+        }
         sendPlay(data) {
             return this.protocol?.sendPlay(data) ?? false;
         }
@@ -3507,6 +3722,7 @@
             this.leaderboard = new LeaderboardTracker((type, payload) => this.emit(type, payload));
             this.killedPlayers = /* @__PURE__ */ new Set();
             this.lastOwnedCount = 0;
+            this.lastPlayState = false;
             this.emitRawLeaderboard = true;
             this.snapshotCache = null;
             this.snapshotDirty = true;
@@ -3606,6 +3822,12 @@
                         this.lastOwnedCount = snapshot.ownedCount;
                         break;
                     }
+                    case 18:
+                        this.invalidateSnapshot();
+                        this.lastOwnedCount = 0;
+                        this.emit('cells-cleared');
+                        syncPlayState(this, false);
+                        break;
                     case 20:
                         this.invalidateSnapshot();
                         this.killedPlayers.clear();
@@ -3627,6 +3849,78 @@
             }
             return ids;
         }
+        selectedOwnedIds() {
+            return new Set(this.api.world?.views?.get?.(this.api.world?.selected)?.owned ?? []);
+        }
+        selectedScore() {
+            const v = this.api.world?.selected;
+            const s = Number(this.api.world?.score?.(v));
+            return Number.isFinite(s) && s > 0 ? s : 0;
+        }
+        isRespawnable() {
+            if (!this.isReady()) return false;
+            const view = this.api.world?.selected;
+            if (view === void 0 || view === this.api.world?.viewId?.spectate) return false;
+            if (!this.api.world?.views?.get?.(view)) return false;
+            if (typeof this.api.net?.respawnable === 'function') {
+                try {
+                    return Boolean(this.api.net.respawnable(view));
+                } catch (error) {
+                    this.logger.warnOnce('sigfix-respawnable', 'Unable to check SigFix respawnable state', error);
+                    return false;
+                }
+            }
+            return this.selectedScore() < 5500;
+        }
+        playBlockStarted() {
+            const view = this.api.world?.selected;
+            const connection = this.api.net?.connections?.get?.(view);
+            const started = Number(connection?.playBlock?.started);
+            return Number.isFinite(started) ? started : 0;
+        }
+        respawnCooldownRemaining() {
+            const view = this.api.world?.selected;
+            const connection = this.api.net?.connections?.get?.(view);
+            if (!connection?.playBlock) return 0;
+            const started = Number(connection.playBlock.started);
+            if (!Number.isFinite(started) || started <= 0) return 0;
+            return Math.max(0, 750 - (performance.now() - started));
+        }
+        topLeader() {
+            const entry = this.api.world?.views?.get?.(this.api.world?.selected)?.leaderboard?.[0];
+            if (entry) {
+                if (typeof entry === 'string') return { name: entry.replace(/^\{[^}]*\}/, ''), isSelf: false };
+                return {
+                    name: String(entry.name ?? '').replace(/^\{[^}]*\}/, ''),
+                    isSelf: Boolean(entry.isSelf ?? entry.isPlayer ?? entry.me),
+                };
+            }
+            return this.leaderboard?.topLeader ?? null;
+        }
+        localClan() {
+            const auxClan = this.api.aux?.userData?.clan;
+            if (typeof auxClan === 'string' && auxClan.trim()) return auxClan.trim();
+            const view = this.api.world?.selected;
+            const owned = this.api.world?.views?.get?.(view)?.owned;
+            for (const id of owned ?? []) {
+                const cell = this.api.world.cells.get(id);
+                if (cell && this.isCellAlive(view, cell) && cell.clan) return cell.clan;
+            }
+            return '';
+        }
+        viewportCells() {
+            const view = this.api.world?.selected;
+            const ownedIds = this.selectedOwnedIds();
+            const out = [];
+            for (const [id, cell] of this.api.world.cells) {
+                if (ownedIds.has(id) || !this.isCellAlive(view, cell)) continue;
+                if (cell.tr <= 40) continue;
+                const position = this.cellPosition(view, cell);
+                if (!position) continue;
+                out.push({ x: position.x, y: position.y, name: cell.name || '', clan: cell.clan || '' });
+            }
+            return out;
+        }
         ownedHashes(ownedIds = this.ownedIds()) {
             const hashes = /* @__PURE__ */ new Set();
             for (const id of ownedIds) {
@@ -3634,6 +3928,15 @@
                 if (hash !== void 0 && hash !== null) hashes.add(hash);
             }
             return hashes;
+        }
+        isCellAlive(view, cell) {
+            if (!cell) return false;
+            if (cell.deadAt) return false;
+            const record = cell[view];
+            if (record instanceof Float32Array && record.length >= 52) {
+                if (!record[48] || record[49]) return false;
+            }
+            return true;
         }
         cellPosition(view, cell) {
             const legacyFrame = cell?.views?.get?.(view)?.frames?.[0];
@@ -3647,7 +3950,7 @@
             let count = 0;
             for (const id of owned ?? []) {
                 const cell = this.api.world.cells.get(id);
-                if (!cell) continue;
+                if (!this.isCellAlive(view, cell)) continue;
                 const position = this.cellPosition(view, cell);
                 if (!position) continue;
                 x += position.x;
@@ -3761,7 +4064,8 @@
         respawn() {
             return this.runReadyAction('sigfix-respawn', 'Unable to respawn through SigFix API', () => {
                 const view = this.api.world?.selected;
-                if (view === void 0) return false;
+                if (view === void 0 || view === this.api.world?.viewId?.spectate) return false;
+                if (!this.api.world?.views?.get?.(view)) return false;
                 const name = typeof this.api.input?.name === 'function' ? this.api.input.name(view) : '';
                 const playData = typeof this.api.input?.playData === 'function' ? this.api.input.playData(name, false) : { name, skin: '' };
                 if (typeof this.api.net?.respawn === 'function') {
@@ -3769,6 +4073,19 @@
                     return true;
                 }
                 if (typeof this.api.net?.play === 'function') {
+                    if (this.selectedScore() > 0 && typeof this.api.net?.chat === 'function') {
+                        this.api.net.chat('/leaveworld', view);
+                        this.api.net.play(view, playData);
+                        this.resources.timeout(() => {
+                            if (!this.isReady() || this.api.world?.selected !== view) return;
+                            try {
+                                this.api.net.play(view, playData);
+                            } catch (error) {
+                                this.logger.warnOnce('sigfix-respawn-retry', 'Unable to send delayed SigFix play packet', error);
+                            }
+                        }, 60);
+                        return true;
+                    }
                     this.api.net.play(view, playData);
                     return true;
                 }
@@ -4150,9 +4467,7 @@
             if (typeof value !== 'string' || !value.trim()) return null;
             try {
                 const url = new URL(value);
-                const devLocal =
-                    typeof SIGMOD_DEV !== 'undefined' && SIGMOD_DEV.enabled && ['localhost', '127.0.0.1'].includes(url.hostname);
-                if (!['https:', ...(devLocal ? ['http:'] : [])].includes(url.protocol) || url.username || url.password) return null;
+                if (url.protocol !== 'https:' || url.username || url.password) return null;
                 return url.href;
             } catch {
                 return null;
@@ -4653,7 +4968,7 @@
             } catch (error) {
                 this.app.logger.error(
                     SIGMOD_DEV.enabled
-                        ? 'Local SigMod CSS could not be loaded. Start the development server with start-dev.bat.'
+                        ? 'Dev SigMod CSS could not be loaded from https://mod.czrsd.com/dev/sigmod.css.'
                         : 'SigMod CSS could not be loaded.',
                     error
                 );
@@ -4886,10 +5201,7 @@
         safeUpdateUrl(value) {
             try {
                 const url = new URL(String(value));
-                const local = SIGMOD_DEV.enabled && ['localhost', '127.0.0.1'].includes(url.hostname);
-                return !url.username && !url.password && (url.protocol === 'https:' || (local && url.protocol === 'http:'))
-                    ? url.href
-                    : null;
+                return !url.username && !url.password && url.protocol === 'https:' ? url.href : null;
             } catch {
                 return null;
             }
@@ -5183,6 +5495,10 @@
             this.openTab(this.activeTab, false, false);
             this.bindLauncher();
             this.resources.listen(root, 'click', (event) => this.handleOtherExtensionsTabClick(event), true);
+            this.resources.listen(root, 'click', (event) => {
+                const areaCell = event.target?.closest?.('.rnt-area-cell');
+                if (areaCell instanceof HTMLButtonElement) this.settingsIO.toggleRespawnNearArea(areaCell.dataset.area);
+            });
             this.resources.listen(root, 'click', (event) => this.handleClick(event));
             this.resources.listen(document, 'sigmod:languagechange', () => {
                 const welcome = this.root?.querySelector('#welcomeUser');
@@ -5666,6 +5982,44 @@
                                             <div class="stats-line justify-sb settings-item"><span>Instant split</span><div class="centerXY g-5"><span class="modDescText">Splits - </span><input type="number" class="modInput modNumberInput text-center" min="0" max="4" placeholder="0" title="Splits" style="width: 44px;" id="instant-split-amount"><div class="modCheckbox"><input id="toggle-instant-split" type="checkbox"><label class="cbx" for="toggle-instant-split"></label></div></div></div>
                                         </div>
                                     </section>
+                                    <section class="settings-section">
+                                        <div class="settings-section-title">Respawn near X</div>
+                                        <div class="settings-grid">
+                                            <div class="stats-line justify-sb settings-item rnt-inline-row">
+                                                <div class="rnt-inline-group">
+                                                    <label for="respawnNearMode">Spawn near</label>
+                                                    <select class="form-control rnt-select" id="respawnNearMode" data-setting="settings.respawnNearMode">
+                                                        <option value="tag">Tag members</option>
+                                                        <option value="clan">Clanmates</option>
+                                                        <option value="name">Player name</option>
+                                                        <option value="top1">#1 player</option>
+                                                        <option value="area">Area on map (A1-E5)</option>
+                                                    </select>
+                                                    <label for="modinput21">with</label>
+                                                    <input type="text" readonly class="modInput keybinding rnt-key-input" id="modinput21" data-setting="macros.keys.respawnNearTag" placeholder="Key" aria-label="Respawn near X keybind">
+                                                </div>
+                                            </div>
+                                            <div class="stats-line justify-sb settings-item" id="rnt-row-name" hidden>
+                                                <label for="respawnNearName">Player name</label>
+                                                <input type="text" class="modInput rnt-text-input" id="respawnNearName" data-setting="settings.respawnNearName" placeholder="Name to match" maxlength="50" autocomplete="off">
+                                            </div>
+                                            <div class="stats-line justify-sb settings-item rnt-area-row" id="rnt-row-area" hidden>
+                                                <div class="rnt-area-meta">
+                                                    <span class="rnt-area-title">Map area</span>
+                                                    <span class="rnt-area-summary" id="rnt-area-summary">C3</span>
+                                                </div>
+                                                <div class="rnt-area-grid" id="respawnNearAreaGrid" role="group" aria-label="Map area">${MAP_AREAS.map((area) => `<button type="button" class="rnt-area-cell" data-area="${area}" aria-pressed="false">${area}</button>`).join('')}</div>
+                                            </div>
+                                            <div class="stats-line justify-sb settings-item">
+                                                <label for="respawnNearTagMaxAttempts" title="Stops after this many respawn attempts.">Max attempts</label>
+                                                <div class="justify-sb g-5" style="width: 200px;"><span class="mod_badge" id="respawnNearTagMaxAttemptsText"></span><input type="range" class="modSlider" id="respawnNearTagMaxAttempts" min="1" max="500" step="1" data-setting="settings.respawnNearTagMaxAttempts" data-number style="width: 134px;"></div>
+                                            </div>
+                                            <div class="stats-line justify-sb settings-item">
+                                                <label for="respawnNearTagDelay" title="Delay between attempts in milliseconds.">Retry delay</label>
+                                                <div class="justify-sb g-5" style="width: 200px;"><span class="mod_badge" id="respawnNearTagDelayText"></span><input type="range" class="modSlider" id="respawnNearTagDelay" min="50" max="2000" step="25" data-setting="settings.respawnNearTagDelay" data-number style="width: 134px;"></div>
+                                            </div>
+                                        </div>
+                                    </section>
                                 </div>
                             </section>
 
@@ -6017,7 +6371,7 @@
                         {
                             id: 'mod_controls_advanced',
                             title: 'Advanced',
-                            description: 'Rapid-feed timing and advanced split behavior.',
+                            description: 'Rapid-feed timing, split behavior and respawn-near-X settings.',
                         },
                     ],
                 },
@@ -7319,7 +7673,7 @@
                     <strong style="font-size: 15px; color: #f8fafc;">${this.message('Reset all keybindings?')}</strong>
                 </div>
                 <p style="margin: 14px 0 16px; color: #94a3b8; font-size: 12px; line-height: 1.5;">
-                    ${this.message('This will restore all 18 keybindings to their default keys. Your other mod settings, themes, and stats will remain untouched.')}
+                    ${this.message('This will restore all {count} keybindings to their default keys. Your other mod settings, themes, and stats will remain untouched.', { count: ALL_KEYBIND_DEFINITIONS.length })}
                 </p>
                 <div class="flex g-8 justify-end">
                     <button type="button" class="modButton" id="kb-reset-cancel">${this.message('Cancel')}</button>
@@ -8371,6 +8725,8 @@
             }
             this.app.settingsStore.set(path, value);
             if (input.id === 'macroSpeed') this.updateMacroSpeedLabel();
+            if (input.id === 'respawnNearMode') this.updateRespawnNearRows();
+            if (input.id === 'respawnNearTagMaxAttempts' || input.id === 'respawnNearTagDelay') this.updateRespawnNearTagLabels();
             if (
                 input.id === 'partyScale' ||
                 input.id === 'partyMaxWidth' ||
@@ -8434,6 +8790,8 @@
                 name: this.app.state.nickname || this.message('Guest'),
             });
             this.updateMacroSpeedLabel();
+            this.updateRespawnNearTagLabels();
+            this.updateRespawnNearRows();
             this.updatePartySliderLabels();
             this.updateKeybindingConflicts();
             this.menu.mouseBinder.renderMouseBindingEditor();
@@ -8477,6 +8835,52 @@
                 const v = this.app.settingsStore.get('settings.partyMaxMembers') ?? 10;
                 maxMembersLabel.textContent = `${Number(v)}`;
             }
+        }
+        updateRespawnNearTagLabels() {
+            const maxAttemptsLabel = this.root?.querySelector('#respawnNearTagMaxAttemptsText');
+            if (maxAttemptsLabel) {
+                const v = this.app.settingsStore.get('settings.respawnNearTagMaxAttempts') ?? 150;
+                maxAttemptsLabel.textContent = `${v}`;
+            }
+            const delayLabel = this.root?.querySelector('#respawnNearTagDelayText');
+            if (delayLabel) {
+                const v = this.app.settingsStore.get('settings.respawnNearTagDelay') ?? 50;
+                delayLabel.textContent = `${v}ms`;
+            }
+        }
+        toggleRespawnNearArea(area) {
+            if (!MAP_AREAS.includes(area)) return;
+            const selected = new Set(parseMapAreas(this.app.settingsStore.get('settings.respawnNearArea')));
+            if (selected.has(area)) selected.delete(area);
+            else selected.add(area);
+            const value = MAP_AREAS.filter((item) => selected.has(item)).join(',');
+            this.app.settingsStore.set('settings.respawnNearArea', value);
+            this.updateRespawnNearAreaGrid();
+            this.root?.dispatchEvent(
+                new CustomEvent('sigmod:settingchange', {
+                    bubbles: true,
+                    detail: { path: 'settings.respawnNearArea', value },
+                })
+            );
+        }
+        updateRespawnNearAreaGrid() {
+            const areas = parseMapAreas(this.app.settingsStore.get('settings.respawnNearArea'));
+            const selected = new Set(areas);
+            const summary = this.root?.querySelector('#rnt-area-summary');
+            if (summary) summary.textContent = areas.length ? areas.join(', ') : this.menu.message('None');
+            for (const button of this.root?.querySelectorAll('.rnt-area-cell') ?? []) {
+                if (button instanceof HTMLButtonElement) {
+                    button.setAttribute('aria-pressed', selected.has(button.dataset.area) ? 'true' : 'false');
+                }
+            }
+        }
+        updateRespawnNearRows() {
+            const mode = this.app.settingsStore.get('settings.respawnNearMode') || 'tag';
+            const nameRow = this.root?.querySelector('#rnt-row-name');
+            if (nameRow) nameRow.hidden = mode !== 'name';
+            const areaRow = this.root?.querySelector('#rnt-row-area');
+            if (areaRow) areaRow.hidden = mode !== 'area';
+            this.updateRespawnNearAreaGrid();
         }
     }
     class GameSettingsController extends FeatureController {
@@ -13068,15 +13472,39 @@
                 if (!incomingIds.has(id)) this.app.features.get('minimap')?.updatePlayer({ sid: id, x: null, y: null });
             }
             this.members.clear();
-            const selfSid = String(this.app.state.backend.sid);
+            const rawSid = this.app.state.backend.sid;
+            const selfSid = rawSid != null ? String(rawSid) : null;
             const currentSelfNick =
                 (typeof this.app.state.nickname === 'string' && this.app.state.nickname.trim()) ||
                 document.querySelector(SELECTORS.nickname)?.value?.trim() ||
                 null;
+            const minimap = this.app.features.get('minimap');
             for (const member of input) {
                 if (!isObject(member) || member.id === void 0) continue;
                 const normalized = this.normalizeMember(member, selfSid, currentSelfNick);
                 this.members.set(normalized.id, normalized);
+                if (minimap && selfSid && normalized.id !== selfSid) {
+                    if (isObject(member.position)) {
+                        if (
+                            typeof member.position.x === 'number' &&
+                            typeof member.position.y === 'number' &&
+                            Number.isFinite(member.position.x) &&
+                            Number.isFinite(member.position.y)
+                        ) {
+                            minimap.updatePlayer({
+                                sid: normalized.id,
+                                nick: normalized.nick,
+                                x: member.position.x,
+                                y: member.position.y,
+                                updatedAt: member.position.updatedAt ?? null,
+                            });
+                        } else {
+                            minimap.updatePlayer({ sid: normalized.id, x: null, y: null });
+                        }
+                    } else if (member.position === null) {
+                        minimap.updatePlayer({ sid: normalized.id, x: null, y: null });
+                    }
+                }
             }
             if (this.shouldShowPanel()) {
                 this.requestRender();
@@ -13479,20 +13907,16 @@
         updatePlayer(data) {
             if (!isObject(data) || data.sid === void 0) return;
             const id = String(data.sid);
-            if (data.x === null || data.y === null) {
+            if (typeof data.x !== 'number' || typeof data.y !== 'number' || !Number.isFinite(data.x) || !Number.isFinite(data.y)) {
                 this.players.delete(id);
             } else {
-                const x = Number(data.x);
-                const y = Number(data.y);
-                if (!Number.isFinite(x) || !Number.isFinite(y)) {
-                    this.players.delete(id);
-                } else {
-                    this.players.set(id, {
-                        x,
-                        y,
-                        nick: typeof data.nick === 'string' ? data.nick : 'Unnamed',
-                    });
-                }
+                this.players.set(id, {
+                    x: data.x,
+                    y: data.y,
+                    nick: typeof data.nick === 'string' ? data.nick : 'Unnamed',
+                    updatedAt: typeof data.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : null,
+                    receivedAt: Date.now(),
+                });
             }
             this.scheduleDraw();
         }
@@ -13551,13 +13975,36 @@
             this.lockOverlay = null;
             this.verticalMoveGeneration = 0;
             this.lastRespawnAt = performance.now();
+            this.lastPlayData = null;
+            this.respawnNearTagState = null;
+            this.nativeOverlayDeferredTimer = null;
+            this.statusEl = null;
+            this.statusHideTimer = null;
         }
         async mount() {
             const documentRoot = document;
             this.syncHostKeybindings();
             this.resources.interval(() => this.syncHostKeybindings(), 250);
             this.resources.listen(documentRoot, 'sigmod:settingchange', () => this.syncHostKeybindings());
-            this.resources.add(this.app.settingsStore.onChange(() => this.syncHostKeybindings()));
+            this.resources.add(
+                this.app.settingsStore.onChange((path) => {
+                    this.syncHostKeybindings();
+                    if (
+                        (!path || path === 'settings.tag') &&
+                        this.respawnNearTagState?.mode === 'tag' &&
+                        !this.app.features.get('party')?.hasTag()
+                    ) {
+                        this.stopRespawnNearTag(this.message('Tag removed.'), 'warn');
+                    }
+                })
+            );
+            this.resources.add(
+                this.app.backend.on('close', () => {
+                    if (this.respawnNearTagState?.mode === 'tag') {
+                        this.stopRespawnNearTag(this.message('Disconnected from party server.'), 'warn');
+                    }
+                })
+            );
             this.resources.listen(documentRoot, 'keydown', (event) => this.handleKeyDown(event));
             this.resources.listen(documentRoot, 'keyup', (event) => this.handleKeyUp(event));
             this.resources.listen(
@@ -13592,15 +14039,37 @@
                 this.app.host.on('change', (adapter) => {
                     this.stopFeeding();
                     this.syncHostKeybindings();
+                    this.bindHost(adapter);
                     if (!this.lockPosition) return;
                     adapter.setMovementOverride({ ...this.lockPosition, lock: this.lock });
                 })
             );
+            if (this.app.host.adapter) this.bindHost(this.app.host.adapter);
             if (this.app.inputOwnership) {
                 this.resources.add(this.app.inputOwnership.on('change', () => this.cleanupRuntimeState()));
             }
             this.ensureHudStyles();
             this.resources.add(() => this.cleanupRuntimeState());
+        }
+        bindHost(adapter) {
+            this.resources.children.get('host-macro')?.dispose();
+            if (this.respawnNearTagState) {
+                this.stopRespawnNearTag(this.message('Host adapter changed.'), 'warn');
+            }
+            if (!adapter) return;
+            const events = this.resources.child('host-macro');
+            events.add(
+                adapter.on('play-sent', (data) => {
+                    if (isObject(data) && data.state !== 2) {
+                        this.lastPlayData = clone(data);
+                    }
+                })
+            );
+            events.add(
+                adapter.on('close', () => {
+                    this.lastPlayData = null;
+                })
+            );
         }
         /** @returns {HostAdapter|null} */
         get adapter() {
@@ -13748,7 +14217,17 @@
                 this.app.settingsStore.set('settings.showPartyPanel', show);
             });
             runBinding(keys.toggle?.hud, () => this.toggleHud());
-            runBinding(keys.respawn, () => this.fastRespawn());
+            const respawnFired = runBinding(keys.respawn, () => {
+                if (this.respawnNearTagState) {
+                    this.stopRespawnNearTag(this.message('Cancelled (manual respawn).'), 'info');
+                }
+                this.fastRespawn();
+            });
+            runBinding(
+                keys.respawnNearTag,
+                () => this.toggleRespawnNearTag(),
+                !respawnFired && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey
+            );
         }
         /** @param {KeyboardEvent} event */
         handleKeyUp(event) {
@@ -13884,12 +14363,8 @@
         sendLocation() {
             const position = this.getPlayerPosition();
             const border = this.adapter?.snapshot().border ?? this.app.state.border;
-            if (!position || !border || !Number.isFinite(border.width) || border.width <= 0) return;
-            const height = Number.isFinite(border.height) && border.height > 0 ? border.height : border.width;
-            const column = Math.floor((position.x - border.left) / (border.width / 5));
-            const row = Math.floor((position.y - border.top) / (height / 5));
-            if (column < 0 || column >= 5 || row < 0 || row >= 5) return;
-            const field = `${String.fromCharCode(65 + column)}${row + 1}`;
+            const field = getMapSector(position, border);
+            if (!field) return;
             const template = this.app.settings.chat.locationText || '{pos}';
             this.app.sendChat(template.replace('{pos}', field));
         }
@@ -14057,10 +14532,12 @@
             if (score > 0) {
                 this.app.sendChat('/leaveworld');
             }
-            this.resources.timeout(
+            this.resources.children.get('fast-respawn')?.dispose();
+            const scope = this.resources.child('fast-respawn');
+            scope.timeout(
                 () => {
                     this.clickRespawnControls();
-                    this.resources.timeout(() => this.getPlayButton()?.click(), TIMING.uiTransition);
+                    scope.timeout(() => this.getPlayButton()?.click(), TIMING.uiTransition);
                 },
                 score > 0 ? 50 : 0
             );
@@ -14082,9 +14559,559 @@
             const button = document.querySelector(SELECTORS.play);
             return button instanceof HTMLElement ? button : null;
         }
+        getTagTargets() {
+            const party = this.app.features.get('party');
+            const minimap = this.app.features.get('minimap');
+            const selfSid = this.app.state.backend.sid != null ? String(this.app.state.backend.sid) : null;
+            if (!party?.hasTag() || !minimap || selfSid === null) return [];
+            const now = Date.now();
+            const targets = [];
+            for (const [sid, player] of minimap.players) {
+                if (sid === selfSid || !Number.isFinite(player.x) || !Number.isFinite(player.y)) continue;
+                const member = party.members.get(sid);
+                if (member && member.isPlaying === false) continue;
+                if (!member && now - (player.updatedAt ?? player.receivedAt) > 15e3) continue;
+                targets.push({ sid, nick: member?.nick || player.nick || 'Teammate', x: player.x, y: player.y });
+            }
+            return targets;
+        }
+        hideNativeOverlay(deferred = false) {
+            if (this.adapter?.kind === 'sigfix') return;
+            if (!deferred) {
+                document.getElementById('__line2')?.classList.add('line--hidden');
+                return;
+            }
+            clearTimeout(this.nativeOverlayDeferredTimer);
+            this.nativeOverlayDeferredTimer = window.setTimeout(() => {
+                this.nativeOverlayDeferredTimer = null;
+                document.getElementById('__line2')?.classList.add('line--hidden');
+            }, 0);
+        }
+        buildNativePlayData() {
+            if (!this.lastPlayData) return null;
+            const data = { ...this.lastPlayData };
+            delete data.state;
+            const nick = document.querySelector('#nick');
+            const pw = document.querySelector('#password');
+            if (nick instanceof HTMLInputElement) data.name = nick.value;
+            if (pw instanceof HTMLInputElement) data.password = pw.value;
+            return data;
+        }
+        isSelectedViewUnchanged(state) {
+            return this.adapter?.kind !== 'sigfix' || (this.adapter.api?.world?.selected ?? null) === state.selectedView;
+        }
+        selectedScore() {
+            return typeof this.adapter?.selectedScore === 'function' ? this.adapter.selectedScore() : this.app.currentPlayerScore();
+        }
+        selectedOwnedIds() {
+            return this.adapter?.selectedOwnedIds?.() ?? this.adapter?.ownedIds?.() ?? /* @__PURE__ */ new Set();
+        }
+        getNearTagSettings() {
+            const readNum = (path, fallback, min, max) => {
+                const raw = unwrapSettingScalar(this.app.settingsStore.get(path));
+                return clamp(typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback, min, max);
+            };
+            const rawMode = String(unwrapSettingScalar(this.app.settingsStore.get('settings.respawnNearMode')) ?? 'tag');
+            const rawName = unwrapSettingScalar(this.app.settingsStore.get('settings.respawnNearName'));
+            const areas = parseMapAreas(unwrapSettingScalar(this.app.settingsStore.get('settings.respawnNearArea')));
+            return {
+                mode: ['tag', 'clan', 'name', 'top1', 'area'].includes(rawMode) ? rawMode : 'tag',
+                name: typeof rawName === 'string' ? rawName.trim().slice(0, 50) : '',
+                areas,
+                area: areas.length <= 3 ? areas.join(', ') : `${areas.length} areas`,
+                maxAttempts: Math.trunc(readNum('settings.respawnNearTagMaxAttempts', 150, 1, 500)),
+                delay: Math.round(readNum('settings.respawnNearTagDelay', 50, 50, 2e3)),
+            };
+        }
+        clearNearTagTimers(state) {
+            if (this.nativeOverlayDeferredTimer !== null) {
+                clearTimeout(this.nativeOverlayDeferredTimer);
+                this.nativeOverlayDeferredTimer = null;
+            }
+            if (!state) return;
+            for (const key of ['waitTimer', 'retryTimer', 'nativePlayTimer', 'nativeRetryTimer', 'nativeOverlayTimer']) {
+                if (state[key] != null) {
+                    clearTimeout(state[key]);
+                    state[key] = null;
+                }
+            }
+        }
+        scheduleNearTagRetry(state, delayMs) {
+            state.phase = 'waiting_delay';
+            state.retryTimer = window.setTimeout(
+                () => {
+                    state.retryTimer = null;
+                    this.runNearTagAttempt();
+                },
+                Math.max(0, delayMs)
+            );
+        }
+        checkNearTagPreconditions(state, isStart = false) {
+            if (!this.adapter?.isReady()) return this.message('Game connection is not ready.');
+            if (!isStart && !this.isSelectedViewUnchanged(state)) return this.message('Stopped: switched view.');
+            const respawnable =
+                typeof this.adapter.isRespawnable === 'function' ? this.adapter.isRespawnable() : this.app.currentPlayerScore() < 5500;
+            if (!respawnable) {
+                const spectate = this.adapter.api?.world?.viewId?.spectate;
+                const isSpec = this.adapter.kind === 'sigfix' && spectate !== void 0 && this.adapter.api?.world?.selected === spectate;
+                return this.message(
+                    isStart
+                        ? 'Cannot respawn (score limit 5.5k or spectator view).'
+                        : isSpec
+                          ? 'Stopped: spectator view cannot respawn.'
+                          : 'Stopped: score reached 5.5k limit.'
+                );
+            }
+            if (state.mode === 'tag') {
+                if (!this.app.features.get('party')?.hasTag()) return this.message(isStart ? 'Set a tag first.' : 'Tag removed.');
+                if (!this.app.state.backend.connected)
+                    return this.message(isStart ? 'Not connected to party server.' : 'Disconnected from party server.');
+                if (!this.getTagTargets().length) return this.message('No alive tag teammates with coordinates.');
+            } else if (state.mode === 'name' && !foldPlayerName(state.name)) {
+                return this.message('Enter a target name first.');
+            } else if (state.mode === 'top1') {
+                const leader = this.adapter.topLeader?.();
+                if (leader?.isSelf) return this.message('You are already #1.');
+                const name = String(leader?.name ?? '').trim();
+                if (!name) return this.message('No #1 player name found.');
+                state.topLeaderName = name;
+            } else if (state.mode === 'area' && !state.areas.length) {
+                return this.message('Select a valid map area.');
+            } else if (state.mode === 'clan') {
+                const clan = String(this.adapter.localClan?.() ?? '').trim();
+                if (clan) state.clan = clan;
+                if (!state.clan && isStart && (this.adapter.kind === 'sigfix' || this.selectedOwnedIds().size > 0))
+                    return this.message('No clan detected.');
+            }
+            return null;
+        }
+        evaluateRespawnTarget(state, position) {
+            const tries = state.attempts === 1 ? this.message('1 try') : this.message('{count} tries', { count: state.attempts });
+            if (state.mode === 'area') {
+                const sector = getMapSector(position, this.adapter?.snapshot?.()?.border ?? this.app.state.border);
+                return {
+                    hit: Boolean(sector && state.areas.includes(sector)),
+                    hint: sector ? `${sector} -> ${state.area}` : this.message('target {area}', { area: state.area }),
+                    alreadyText: this.message('Already in {area}.', { area: state.area }),
+                    successText: this.message('Spawned in {area} in {tries}!', { area: state.area, tries }),
+                };
+            }
+            const findNearest = (items) => {
+                let best = null;
+                for (const item of items) {
+                    if (!Number.isFinite(item.x) || !Number.isFinite(item.y)) continue;
+                    const distance = Math.hypot(position.x - item.x, position.y - item.y);
+                    if (!best || distance < best.distance) best = { ...item, distance };
+                }
+                return best;
+            };
+            const border = this.adapter?.snapshot?.()?.border ?? this.app.state.border;
+            const proximityRadius =
+                border && Number.isFinite(border.width) && border.width > 0
+                    ? Math.round(
+                          (Math.min(border.width, Number.isFinite(border.height) && border.height > 0 ? border.height : border.width) / 5) *
+                              0.8
+                      )
+                    : 3e3;
+            if (state.mode === 'tag') {
+                const targets = this.getTagTargets();
+                if (!targets.length) return { error: this.message('Tag teammates disappeared.') };
+                const nearest2 = findNearest(targets);
+                if (!nearest2) return { hit: false, hint: '' };
+                return {
+                    hit: nearest2.distance <= proximityRadius,
+                    hint: nearest2.nick,
+                    alreadyText: this.message('Already near {target}.', { target: nearest2.nick }),
+                    successText: this.message('Spawned near {target} in {tries}!', { target: nearest2.nick, tries }),
+                };
+            }
+            const cells = typeof this.adapter?.viewportCells === 'function' ? this.adapter.viewportCells() : [];
+            if (state.mode === 'clan') {
+                const clan = state.clan || String(this.adapter?.localClan?.() ?? '').trim();
+                if (!clan) return { error: this.message('No clan detected.') };
+                state.clan = clan;
+                const lowerClan = clan.toLowerCase();
+                const nearest2 = findNearest(
+                    cells.filter(
+                        (c) =>
+                            String(c.clan ?? '')
+                                .trim()
+                                .toLowerCase() === lowerClan
+                    )
+                );
+                const clanName = String(this.adapter.api?.aux?.clans?.get?.(clan) ?? '').trim();
+                const clanLabel = clanName || (!/^[a-f0-9]{24}$/i.test(clan) ? clan : 'clanmate');
+                const label = nearest2?.name || clanLabel;
+                return {
+                    hit: Boolean(nearest2 && nearest2.distance <= proximityRadius),
+                    hint: nearest2 ? label : this.message('{target} not in view', { target: clanLabel }),
+                    alreadyText: this.message('Already near {target}.', { target: label }),
+                    successText: this.message('Spawned near {target} in {tries}!', { target: label, tries }),
+                };
+            }
+            let targetName = state.name;
+            if (state.mode === 'top1') {
+                const leader = this.adapter?.topLeader?.();
+                if (leader?.isSelf) return { error: this.message('You are already #1.') };
+                targetName = String(leader?.name ?? '').trim();
+                if (!targetName) return { error: this.message('No #1 player name found.') };
+                state.topLeaderName = targetName;
+            }
+            const nearest = findNearest(cells.filter((c) => isLikelyNameMatch(targetName, c.name)));
+            const prefix = state.mode === 'top1' ? '#1 ' : '';
+            const matchedName = `${prefix}${nearest?.name || targetName}`;
+            return {
+                hit: Boolean(nearest),
+                hint: nearest ? matchedName : this.message('{target} not in view', { target: `${prefix}${targetName}` }),
+                alreadyText: this.message('{target} is already in view.', { target: matchedName }),
+                successText: this.message('Found {target} in {tries}!', { target: matchedName, tries }),
+            };
+        }
+        toggleRespawnNearTag() {
+            if (this.respawnNearTagState) {
+                this.stopRespawnNearTag(this.message('Cancelled.'), 'info');
+                return;
+            }
+            this.resources.children.get('fast-respawn')?.dispose();
+            const draft = { ...this.getNearTagSettings(), clan: '', topLeaderName: '', attempts: 0 };
+            const error = this.checkNearTagPreconditions(draft, true);
+            if (error) return this.showNearTagStatus(error, 'warn', false);
+            if (this.selectedOwnedIds().size > 0) {
+                const pos = this.adapter.snapshot().position;
+                if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+                    const check = this.evaluateRespawnTarget(draft, pos);
+                    if (check.error) return this.showNearTagStatus(check.error, 'warn', false);
+                    if (check.hit) return this.showNearTagStatus(check.alreadyText, 'success', false);
+                }
+            }
+            const hostScope = this.resources.child('respawn-near-tag');
+            this.respawnNearTagState = {
+                ...draft,
+                phase: 'idle',
+                selectedView: this.adapter.api?.world?.selected ?? null,
+                consecutiveNoReset: 0,
+                previousOwnedIds: /* @__PURE__ */ new Set(),
+                sawReset: false,
+                newCellId: null,
+                attemptStartedAt: 0,
+                lastHint: '',
+                waitTimer: null,
+                retryTimer: null,
+                nativePlaySent: false,
+                nativePlayTimer: null,
+                nativeRetryTimer: null,
+                nativeOverlayTimer: null,
+                hostScope,
+            };
+            hostScope.add(this.adapter.on('cells-cleared', () => this.onNearTagReset()));
+            hostScope.add(this.adapter.on('play-state', (playing) => !playing && this.onNearTagReset()));
+            hostScope.add(this.adapter.on('owned-cell', (data) => this.onNearTagOwnedCell(data?.id, data?.split)));
+            hostScope.add(this.adapter.on('world-update', (snapshot) => this.onNearTagWorldUpdate(snapshot)));
+            this.runNearTagAttempt();
+        }
+        stopRespawnNearTag(message = null, tone = 'info') {
+            const state = this.respawnNearTagState;
+            this.respawnNearTagState = null;
+            if (state) {
+                this.clearNearTagTimers(state);
+                state.hostScope?.dispose();
+            }
+            if (this.adapter?.kind !== 'sigfix' && state?.attempts > 0) this.hideNativeOverlay(true);
+            if (message) this.showNearTagStatus(message, tone, false);
+            else this.clearStatusElement();
+        }
+        sendNativePlayForNearTag(state) {
+            if (!state || this.respawnNearTagState !== state || state.phase !== 'waiting_spawn') return;
+            clearTimeout(state.nativePlayTimer);
+            state.nativePlayTimer = null;
+            const playData = this.buildNativePlayData();
+            if (!playData || !this.adapter?.isReady()) return;
+            state.nativePlaySent = true;
+            this.hideNativeOverlay();
+            this.adapter.sendPlay(playData);
+            clearTimeout(state.nativeRetryTimer);
+            const latency = Number(this.adapter.snapshot?.()?.latency);
+            const retryDelay = Number.isFinite(latency) && latency > 0 ? clamp(Math.round(latency + 40), 60, 250) : 120;
+            state.nativeRetryTimer = window.setTimeout(() => {
+                if (this.respawnNearTagState !== state || state.phase !== 'waiting_spawn' || state.newCellId !== null) return;
+                state.nativeRetryTimer = null;
+                const retryData = this.buildNativePlayData();
+                if (retryData && this.adapter?.isReady()) {
+                    this.hideNativeOverlay();
+                    this.adapter.sendPlay(retryData);
+                }
+            }, retryDelay);
+        }
+        updateNearTagActiveStatus(state) {
+            const label =
+                state.mode === 'area'
+                    ? state.area
+                    : state.mode === 'top1'
+                      ? '#1'
+                      : state.mode === 'name'
+                        ? state.name
+                        : state.mode === 'clan'
+                          ? 'clanmate'
+                          : 'tag member';
+            const base = this.message('Respawning near {target} ({attempts}/{max})', {
+                target: label,
+                attempts: state.attempts,
+                max: state.maxAttempts,
+            });
+            this.showNearTagStatus(state.lastHint ? `${base} - ${state.lastHint}` : base, 'active', true);
+        }
+        runNearTagAttempt() {
+            const state = this.respawnNearTagState;
+            if (!state) return;
+            this.clearNearTagTimers(state);
+            const error = this.checkNearTagPreconditions(state, false);
+            if (error) return this.stopRespawnNearTag(error, 'warn');
+            if (state.attempts >= state.maxAttempts) {
+                const msg = state.lastHint
+                    ? this.message('Stopped after {max} tries ({hint}).', { max: state.maxAttempts, hint: state.lastHint })
+                    : this.message('Stopped after {max} tries.', { max: state.maxAttempts });
+                return this.stopRespawnNearTag(msg, 'warn');
+            }
+            const cooldown = this.adapter.respawnCooldownRemaining?.() ?? 0;
+            if (cooldown > 0) return this.scheduleNearTagRetry(state, cooldown + 10);
+            state.attempts += 1;
+            state.phase = 'waiting_spawn';
+            state.attemptStartedAt = Date.now();
+            state.previousOwnedIds = this.selectedOwnedIds();
+            state.sawReset = state.previousOwnedIds.size === 0;
+            if (state.sawReset) state.consecutiveNoReset = 0;
+            state.newCellId = null;
+            state.nativePlaySent = false;
+            this.updateNearTagActiveStatus(state);
+            state.waitTimer = window.setTimeout(() => {
+                if (this.respawnNearTagState !== state || state.phase !== 'waiting_spawn') return;
+                state.waitTimer = null;
+                if (!state.sawReset && ++state.consecutiveNoReset >= 3 && this.adapter?.kind !== 'sigfix') {
+                    return this.stopRespawnNearTag(this.message('No response to /leaveworld (check login / level 10 / cooldown).'), 'warn');
+                }
+                if (state.attempts >= state.maxAttempts) {
+                    const msg = state.lastHint
+                        ? this.message('Stopped after {max} tries ({hint}).', { max: state.maxAttempts, hint: state.lastHint })
+                        : this.message('Stopped after {max} tries.', { max: state.maxAttempts });
+                    return this.stopRespawnNearTag(msg, 'warn');
+                }
+                this.scheduleNearTagRetry(state, Math.max(0, state.delay - (Date.now() - state.attemptStartedAt)));
+            }, 2500);
+            if (this.adapter.kind === 'sigfix') {
+                const hasPlayBlockFn = typeof this.adapter.playBlockStarted === 'function';
+                const beforePlayBlock = hasPlayBlockFn ? this.adapter.playBlockStarted() : 0;
+                const ok = this.adapter.respawn();
+                const afterPlayBlock = hasPlayBlockFn ? this.adapter.playBlockStarted() : 0;
+                if (this.respawnNearTagState !== state) return;
+                if (!ok) return this.stopRespawnNearTag(this.message('SigFixes respawn failed.'), 'warn');
+                if (hasPlayBlockFn && afterPlayBlock === beforePlayBlock) {
+                    const retryCooldown = this.adapter.respawnCooldownRemaining?.() ?? 0;
+                    if (retryCooldown > 0 || this.selectedScore() === 0) {
+                        this.clearNearTagTimers(state);
+                        if (retryCooldown > 0) state.attempts = Math.max(0, state.attempts - 1);
+                        return this.scheduleNearTagRetry(state, retryCooldown > 0 ? retryCooldown + 10 : Math.max(100, state.delay));
+                    }
+                    this.stopRespawnNearTag(this.message('Respawn blocked by SigFixes (check blockNearbyRespawns / cooldown).'), 'warn');
+                }
+                return;
+            }
+            const playData = this.buildNativePlayData();
+            const needsLeave = this.selectedScore() > 0 || state.previousOwnedIds.size > 0;
+            if (!playData) {
+                if (needsLeave) this.app.sendChat('/leaveworld');
+                state.nativePlayTimer = window.setTimeout(
+                    () => {
+                        if (this.respawnNearTagState !== state || state.phase !== 'waiting_spawn') return;
+                        state.nativePlayTimer = null;
+                        this.clickRespawnControls();
+                        this.hideNativeOverlay();
+                        state.nativeOverlayTimer = window.setTimeout(() => {
+                            state.nativeOverlayTimer = null;
+                            this.hideNativeOverlay();
+                        }, 350);
+                    },
+                    needsLeave ? 100 : 0
+                );
+                return;
+            }
+            if (needsLeave) {
+                this.app.sendChat('/leaveworld');
+                this.hideNativeOverlay();
+                state.nativeOverlayTimer = window.setTimeout(() => {
+                    state.nativeOverlayTimer = null;
+                    this.hideNativeOverlay();
+                }, 80);
+                if (state.sawReset) this.sendNativePlayForNearTag(state);
+                else
+                    state.nativePlayTimer = window.setTimeout(() => {
+                        state.nativePlayTimer = null;
+                        if (!state.nativePlaySent) this.sendNativePlayForNearTag(state);
+                    }, 120);
+            } else if (!isMenuClosed() || isDeadScreenVisible()) {
+                this.clickRespawnControls();
+                this.hideNativeOverlay();
+                this.hideNativeOverlay(true);
+                state.nativePlaySent = true;
+            } else {
+                this.hideNativeOverlay();
+                this.adapter.sendPlay(playData);
+                state.nativePlaySent = true;
+            }
+        }
+        onNearTagReset() {
+            const state = this.respawnNearTagState;
+            if (!state || state.phase !== 'waiting_spawn') return;
+            if (!this.isSelectedViewUnchanged(state)) return this.stopRespawnNearTag(this.message('Stopped: switched view.'), 'warn');
+            if (this.adapter?.kind === 'sigfix' && this.selectedScore() !== 0) return;
+            const diedAfterSpawn = state.newCellId !== null;
+            state.sawReset = true;
+            state.consecutiveNoReset = 0;
+            if (diedAfterSpawn) {
+                state.newCellId = null;
+                this.clearNearTagTimers(state);
+                if (this.adapter?.kind !== 'sigfix') this.hideNativeOverlay(true);
+                this.scheduleNearTagRetry(state, Math.max(0, state.delay - (Date.now() - state.attemptStartedAt)));
+                return;
+            }
+            if (this.adapter?.kind !== 'sigfix') {
+                this.hideNativeOverlay(true);
+                if (!state.nativePlaySent) this.sendNativePlayForNearTag(state);
+            }
+        }
+        resolveNearTagNewCellPosition(state) {
+            if (state.newCellId === null) return null;
+            if (this.adapter?.kind === 'sigfix') {
+                const view = this.adapter.api?.world?.selected;
+                const cell2 = this.adapter.api?.world?.cells?.get?.(state.newCellId);
+                if (!cell2 || this.adapter.isCellAlive?.(view, cell2) === false) return null;
+                if (typeof this.adapter.cellPosition === 'function') return this.adapter.cellPosition(view, cell2);
+                return Number.isFinite(cell2.tx) && Number.isFinite(cell2.ty) ? { x: cell2.tx, y: cell2.ty } : null;
+            }
+            const cell = this.adapter?.protocol?.cells?.get?.(state.newCellId);
+            return cell && Number.isFinite(cell.x) && Number.isFinite(cell.y) ? { x: cell.x, y: cell.y } : null;
+        }
+        onNearTagOwnedCell(id, split) {
+            const state = this.respawnNearTagState;
+            if (!state || state.phase !== 'waiting_spawn') return;
+            if (!this.isSelectedViewUnchanged(state)) return this.stopRespawnNearTag(this.message('Stopped: switched view.'), 'warn');
+            if (id == null || (this.adapter?.kind === 'sigfix' && !this.selectedOwnedIds().has(id))) return;
+            if (state.previousOwnedIds.has(id) || (!state.sawReset && split && state.previousOwnedIds.size > 0)) return;
+            state.newCellId = id;
+            state.sawReset = true;
+            state.consecutiveNoReset = 0;
+            if (this.adapter?.kind !== 'sigfix') this.hideNativeOverlay(true);
+            clearTimeout(state.nativeRetryTimer);
+            clearTimeout(state.nativePlayTimer);
+            state.nativeRetryTimer = state.nativePlayTimer = null;
+            if (state.mode === 'tag' || state.mode === 'area') {
+                const pos = this.resolveNearTagNewCellPosition(state);
+                if (pos) this.evaluateNearTagPosition(state, pos);
+            }
+        }
+        onNearTagWorldUpdate(snapshot) {
+            const state = this.respawnNearTagState;
+            if (!state || state.phase !== 'waiting_spawn') return;
+            if (!this.isSelectedViewUnchanged(state)) return this.stopRespawnNearTag(this.message('Stopped: switched view.'), 'warn');
+            if (state.newCellId === null && state.sawReset && snapshot?.ownedCount > 0) {
+                for (const id of this.selectedOwnedIds()) {
+                    if (!state.previousOwnedIds.has(id)) {
+                        state.newCellId = id;
+                        break;
+                    }
+                }
+            }
+            if (state.newCellId === null) return;
+            let position = this.resolveNearTagNewCellPosition(state);
+            if (
+                !position &&
+                this.adapter?.kind !== 'sigfix' &&
+                state.sawReset &&
+                Number.isFinite(snapshot?.position?.x) &&
+                Number.isFinite(snapshot?.position?.y)
+            ) {
+                position = { x: snapshot.position.x, y: snapshot.position.y };
+            }
+            if (position) this.evaluateNearTagPosition(state, position);
+        }
+        evaluateNearTagPosition(state, position) {
+            if (!state || this.respawnNearTagState !== state || state.phase !== 'waiting_spawn') return;
+            state.consecutiveNoReset = 0;
+            this.clearNearTagTimers(state);
+            const result = this.evaluateRespawnTarget(state, position);
+            if (result.error) return this.stopRespawnNearTag(result.error, 'warn');
+            state.lastHint = result.hint || '';
+            if (result.hit) {
+                this.stopRespawnNearTag(result.successText, 'success');
+                this.hideNativeOverlay();
+                this.hideNativeOverlay(true);
+                return;
+            }
+            if (state.attempts >= state.maxAttempts) {
+                const msg = state.lastHint
+                    ? this.message('Reached max attempts ({max}) ({hint}).', { max: state.maxAttempts, hint: state.lastHint })
+                    : this.message('Reached max attempts ({max}).', { max: state.maxAttempts });
+                return this.stopRespawnNearTag(msg, 'warn');
+            }
+            this.updateNearTagActiveStatus(state);
+            this.scheduleNearTagRetry(state, Math.max(0, state.delay - (Date.now() - state.attemptStartedAt)));
+        }
+        clearStatusElement() {
+            if (this.statusHideTimer !== null) clearTimeout(this.statusHideTimer);
+            this.statusHideTimer = null;
+            this.statusEl?.remove();
+            this.statusEl = null;
+        }
+        showNearTagStatus(text, tone = 'info', cancellable = false) {
+            clearTimeout(this.statusHideTimer);
+            this.statusHideTimer = null;
+            if (!this.statusEl?.isConnected) {
+                const el2 = createElement('div', { attributes: { id: 'sigmod-rnt-status', role: 'status', 'aria-live': 'polite' } });
+                const cancel2 = createElement('button', {
+                    className: 'rnt-cancel',
+                    attributes: { type: 'button', 'aria-label': this.message('Cancel respawn loop') },
+                });
+                cancel2.innerHTML = icon('close', 14);
+                cancel2.addEventListener(
+                    'click',
+                    () => this.respawnNearTagState && this.stopRespawnNearTag(this.message('Cancelled.'), 'info')
+                );
+                el2.append(createElement('span', { className: 'rnt-text' }), cancel2);
+                document.body.append(el2);
+                this.statusEl = el2;
+            }
+            const el = this.statusEl;
+            el.dataset.tone = tone;
+            const label = el.querySelector('.rnt-text');
+            if (label) label.textContent = String(text ?? '');
+            const cancel = el.querySelector('.rnt-cancel');
+            if (cancel instanceof HTMLButtonElement) {
+                cancel.hidden = !cancellable;
+                cancel.setAttribute('aria-label', this.message('Cancel respawn loop'));
+            }
+            if (tone !== 'active') {
+                this.statusHideTimer = window.setTimeout(() => {
+                    this.statusHideTimer = null;
+                    if (this.statusEl === el) {
+                        el.remove();
+                        this.statusEl = null;
+                    }
+                }, 3e3);
+            }
+        }
         cleanupRuntimeState() {
             this.stopFeeding();
             this.releaseLock();
+            this.stopRespawnNearTag();
+            if (this.nativeOverlayDeferredTimer !== null) {
+                clearTimeout(this.nativeOverlayDeferredTimer);
+                this.nativeOverlayDeferredTimer = null;
+            }
+            this.resources.children.get('fast-respawn')?.dispose();
+        }
+        destroy() {
+            this.cleanupRuntimeState();
+            this.clearStatusElement();
+            super.destroy();
         }
     }
     class SessionController extends FeatureController {

@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Sigmally Fixes V2
-// @version      2.8.11-BETA
+// @version      2.8.12
 // @description  Easily 10X your FPS on Sigmally.com + many bug fixes + great for multiboxing + supports SigMod
 // @author       8y8x
 // @match        https://*.sigmally.com/*
@@ -10,6 +10,9 @@
 // @compatible   chrome
 // @compatible   opera
 // @compatible   edge
+// @namespace https://8y8x.dev/sigmally-fixes
+// @downloadURL https://update.greasyfork.org/scripts/483587/Sigmally%20Fixes%20V2.user.js
+// @updateURL https://update.greasyfork.org/scripts/483587/Sigmally%20Fixes%20V2.meta.js
 // ==/UserScript==
 
 /* eslint
@@ -25,7 +28,7 @@
 'use strict';
 
 (() => {
-	const sfVersion = '2.8.11-BETA';
+	const sfVersion = '2.8.12';
 	const { Infinity, undefined } = window; // yes, this actually makes a significant difference
 
 	////////////////////////////////
@@ -347,6 +350,19 @@
 
 		document.body.style.fontFamily = 'Ubuntu, Arial, sans-serif';
 
+		// fix tournament servers not allowing you to log in properly
+		if (!document.querySelector('.top-winners__list')) {
+			let div = document.createElement('div');
+			div.className = 'top-winners__list';
+			div.style.display = 'none';
+			document.body.appendChild(div);
+
+			div = document.createElement('div');
+			div.className = 'top-users__list';
+			div.style.display = 'none';
+			document.body.appendChild(div);
+		}
+
 		return aux;
 	})();
 
@@ -538,7 +554,7 @@
 			// create a fake sigmally proxy for sigmod, which properly relays some packets (because SigMod does not
 			// support one-tab technology). it should also fix chat bugs due to disconnects and stuff
 			// we do this by hooking into the SigWsHandler object
-			{
+			if (real.version < 11) {
 				/** @type {object | undefined} */
 				let handler;
 				const old = Function.prototype.bind;
@@ -2937,7 +2953,7 @@
 					}
 				}
 
-				sigmod.handleMessage?.(dat);
+				for (const cb of packetSubscriptions) cb(dat);
 			});
 			ws.addEventListener('open', () => {
 				establishedCallback?.();
@@ -3178,6 +3194,13 @@
 			if (settings.disableQuests) return;
 			for (const view of net.connections.keys()) net.time(view);
 		}, 1000);
+
+		const packetSubscriptions = new Set();
+		packetSubscriptions.add(dat => sigmod.handleMessage?.(dat));
+		net.subscribePackets = cb => {
+			packetSubscriptions.add(cb);
+			return () => packetSubscriptions.delete(cb);
+		};
 
 		return net;
 	})();

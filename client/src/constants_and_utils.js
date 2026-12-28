@@ -3,18 +3,18 @@
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 const SIGMOD_DEV = {
     enabled: false,
-    cssUrl: 'http://localhost:8787/sigmod.css',
+    cssUrl: 'https://mod.czrsd.com/dev/sigmod.css',
     productionCssUrl: 'https://czrsd.com/static/sigmod/v11/sigmod.css',
-    localeUrl: 'http://localhost:8787/locales',
+    localeUrl: 'https://mod.czrsd.com/dev/locales',
     productionLocaleUrl: 'https://czrsd.com/static/sigmod/v11/locales',
-    apiUrl: 'http://localhost:3001/api/v5',
+    apiUrl: 'https://mod.czrsd.com/dev/api/v5',
     productionApiUrl: 'https://mod.czrsd.com/api/v5',
-    socketUrl: 'ws://localhost:3001/ws/v5',
+    socketUrl: 'wss://mod.czrsd.com/dev/ws/v5',
     productionSocketUrl: 'wss://mod.czrsd.com/ws/v5',
 };
 const BUILD = {
     version: 11,
-    release: '11.0.2.1',
+    release: '11.0.3',
     serverVersion: '5.0.0',
     settingsVersion: 3,
 };
@@ -130,6 +130,11 @@ const STORAGE = {
  * @property {number} pingDuration
  * @property {string[]} savedNames
  * @property {boolean} autoRespawn
+ * @property {'tag'|'clan'|'name'|'top1'|'area'} respawnNearMode
+ * @property {string} respawnNearName
+ * @property {string} respawnNearArea
+ * @property {number} respawnNearTagMaxAttempts
+ * @property {number} respawnNearTagDelay
  * @property {boolean} playTimer
  * @property {boolean} mouseTracker
  * @property {boolean} autoClaimCoins
@@ -174,6 +179,7 @@ const DEFAULT_SETTINGS = {
         keys: {
             rapidFeed: 'w',
             respawn: 'b',
+            respawnNearTag: null,
             ping: 'r',
             location: 'y',
             splits: {
@@ -255,6 +261,11 @@ const DEFAULT_SETTINGS = {
         pingDuration: 2_000,
         savedNames: [],
         autoRespawn: false,
+        respawnNearMode: 'tag',
+        respawnNearName: '',
+        respawnNearArea: 'C3',
+        respawnNearTagMaxAttempts: 150,
+        respawnNearTagDelay: 50,
         playTimer: false,
         mouseTracker: false,
         autoClaimCoins: false,
@@ -314,9 +325,9 @@ const LIBRARIES = {
 /** @type {Readonly<Record<string, { viewBox: string, content: string }>>} */
 const ICONS = {
     close: {
-        viewBox: '0 0 1024 1024',
+        viewBox: '0 0 24 24',
         content:
-            '<path fill="currentColor" d="M764.288 214.592 512 466.88 259.712 214.592a31.936 31.936 0 0 0-45.12 45.12L466.752 512 214.528 764.224a31.936 31.936 0 1 0 45.12 45.184L512 557.184l252.288 252.288a31.936 31.936 0 0 0 45.12-45.12L557.12 512.064l252.288-252.352a31.936 31.936 0 1 0-45.12-45.184z"></path>',
+            '<path d="M18 6L6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     },
     arrowLeft: {
         viewBox: '0 0 24 24',
@@ -680,6 +691,7 @@ const KEYBIND_CODE_PREFIX = 'code:';
 const ALL_KEYBIND_DEFINITIONS = [
     { path: 'macros.keys.rapidFeed', label: 'Rapid Feed' },
     { path: 'macros.keys.respawn', label: 'Respawn' },
+    { path: 'macros.keys.respawnNearTag', label: 'Respawn near X' },
     { path: 'macros.keys.ping', label: 'Ping' },
     { path: 'macros.keys.location', label: 'Send location' },
     { path: 'macros.keys.splits.double', label: 'Double split' },
@@ -972,6 +984,121 @@ function formatTime(ms) {
 function calculateLuminance(r, g, b) {
     return (Number(r) || 0) * 0.299 + (Number(g) || 0) * 0.587 + (Number(b) || 0) * 0.114;
 }
+
+const MAP_AREAS = Array.from({ length: 25 }, (_, i) => `${String.fromCharCode(65 + (i % 5))}${Math.floor(i / 5) + 1}`);
+const parseMapAreas = (raw) => {
+    const valid = new Set();
+    for (const part of String(raw ?? '').split(',')) {
+        const area = part.trim().toUpperCase();
+        if (MAP_AREAS.includes(area)) valid.add(area);
+    }
+    return MAP_AREAS.filter((area) => valid.has(area));
+};
+const getMapSector = (position, border) => {
+    if (!position || !border || !Number.isFinite(border.width) || border.width <= 0) return null;
+    const height = Number.isFinite(border.height) && border.height > 0 ? border.height : border.width;
+    const col = Math.floor((position.x - border.left) / (border.width / 5));
+    const row = Math.floor((position.y - border.top) / (height / 5));
+    return col >= 0 && col < 5 && row >= 0 && row < 5 ? `${String.fromCharCode(65 + col)}${row + 1}` : null;
+};
+const CONFUSABLE_MAP = {
+    а: 'a',
+    с: 'c',
+    е: 'e',
+    о: 'o',
+    р: 'p',
+    х: 'x',
+    у: 'y',
+    і: 'i',
+    ј: 'j',
+    к: 'k',
+    м: 'm',
+    н: 'h',
+    т: 't',
+    в: 'b',
+    г: 'r',
+    з: 'e',
+    ѕ: 's',
+    ѵ: 'v',
+    ԝ: 'w',
+    ӏ: 'l',
+    п: 'n',
+    д: 'd',
+    α: 'a',
+    β: 'b',
+    ε: 'e',
+    ζ: 'z',
+    η: 'n',
+    ι: 'i',
+    κ: 'k',
+    μ: 'm',
+    ν: 'v',
+    ο: 'o',
+    ρ: 'p',
+    τ: 't',
+    υ: 'u',
+    χ: 'x',
+    0: 'o',
+    1: 'l',
+    3: 'e',
+    4: 'a',
+    5: 's',
+    7: 't',
+    8: 'b',
+    '@': 'a',
+    $: 's',
+    '!': 'i',
+    '|': 'l',
+    ł: 'l',
+    ø: 'o',
+    ı: 'i',
+    ß: 'ss',
+    æ: 'ae',
+    œ: 'oe',
+};
+const foldPlayerName = (raw) => {
+    const stripped = String(raw ?? '')
+        .replace(/^\{[^}]*\}/, '')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f\u200b-\u200f\u202a-\u202e\ufeff\u00ad]/g, '')
+        .toLowerCase();
+    let out = '';
+    for (const ch of stripped) out += CONFUSABLE_MAP[ch] ?? ch;
+    return out.replace(/[^a-z0-9]/g, '');
+};
+const levenshteinWithin = (a, b, limit) => {
+    if (Math.abs(a.length - b.length) > limit) return false;
+    const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i += 1) {
+        let diag = prev[0];
+        let rowMin = i;
+        prev[0] = i;
+        for (let j = 1; j <= b.length; j += 1) {
+            const next = prev[j];
+            prev[j] = a[i - 1] === b[j - 1] ? diag : Math.min(diag, prev[j], prev[j - 1]) + 1;
+            diag = next;
+            if (prev[j] < rowMin) rowMin = prev[j];
+        }
+        if (rowMin > limit) return false;
+    }
+    return prev[b.length] <= limit;
+};
+const isLikelyNameMatch = (query, candidate) => {
+    const q = foldPlayerName(query);
+    const c = foldPlayerName(candidate);
+    if (!q || !c) return false;
+    if (q === c || (q.length >= 2 && c.includes(q)) || (c.length >= 3 && q.startsWith(c))) return true;
+    const limit = q.length <= 3 ? 0 : q.length <= 6 ? 1 : Math.floor(q.length * 0.3);
+    if (limit === 0) return false;
+    if (levenshteinWithin(q, c, limit)) return true;
+    if (c.length > q.length) {
+        for (let i = 0; i <= c.length - q.length; i += 1) {
+            if (levenshteinWithin(q, c.slice(i, i + q.length), limit)) return true;
+        }
+        if (levenshteinWithin(q, c.slice(0, q.length + 1), limit)) return true;
+    }
+    return false;
+};
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // ~ Persistent data stores                                                            ~

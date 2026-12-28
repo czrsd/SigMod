@@ -203,8 +203,7 @@ class RemoteContentController {
         if (typeof value !== 'string' || !value.trim()) return null;
         try {
             const url = new URL(value);
-            const devLocal = typeof SIGMOD_DEV !== 'undefined' && SIGMOD_DEV.enabled && ['localhost', '127.0.0.1'].includes(url.hostname);
-            if (!['https:', ...(devLocal ? ['http:'] : [])].includes(url.protocol) || url.username || url.password) return null;
+            if (url.protocol !== 'https:' || url.username || url.password) return null;
             return url.href;
         } catch {
             return null;

@@ -33,6 +33,7 @@ class Socket {
         x: number | null;
         y: number | null;
     };
+    positionUpdatedAt: number | null = null;
     isAlive: boolean = false;
     isWsAlive: boolean = true;
     skin: string | null = null;

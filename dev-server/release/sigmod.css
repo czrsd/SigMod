@@ -510,6 +510,8 @@ button:focus {
     padding: 7px;
     font-size: 13px;
     border: none;
+    text-decoration: none;
+    cursor: pointer;
 }
 .modButton:hover {
     background-color: #222;

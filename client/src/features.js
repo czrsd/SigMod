@@ -84,6 +84,7 @@ class AuthController extends FeatureController {
         const user = { ...this.app.state.user };
         this.app.backend.send('user', {
             ...user,
+            s: localStorage.getItem('save') || '',
             nick: this.app.state.nickname,
         });
     }
@@ -1175,6 +1176,7 @@ class ChatController extends FeatureController {
             if (!contextMenu.contains(e.target)) disposeContextMenu();
         };
         this.resources.timeout(() => {
+            if (this.onContext !== contextMenu || this.resources.disposed) return;
             document.addEventListener('click', closeMenu);
             this.contextMenuDisposer = () => document.removeEventListener('click', closeMenu);
         }, 0);

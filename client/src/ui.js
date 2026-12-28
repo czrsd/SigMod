@@ -341,6 +341,13 @@ class ModalController extends FeatureController {
             if (options.zIndex) dialog.style.zIndex = String(options.zIndex);
             document.body.append(dialog);
         }
+        if (options.closeOnEscape !== false && options.closeOnBackdrop !== false) {
+            scope.listen(document, 'keydown', (event) => {
+                if (event.key !== 'Escape') return;
+                if (typeof options.onClose === 'function') options.onClose();
+                else this.close(id);
+            });
+        }
         scope.add(() => (backdrop || dialog).remove());
         const motion = backdrop ? new OverlayMotion(backdrop, dialog, scope) : null;
         this.modals.set(id, {
@@ -399,7 +406,10 @@ class ModalController extends FeatureController {
     showUpdate(value) {
         this.close('update-notice', true);
         const url = this.safeUpdateUrl(value);
-        const body = createElement('div');
+        const body = createElement('div', {
+            className: 'flex',
+            attributes: { style: 'flex-direction: column; gap: 5px;' },
+        });
         body.append(
             createElement('p', {
                 text: 'A newer SigMod version is required.',
@@ -447,7 +457,10 @@ class ModalController extends FeatureController {
         const key = `${String(notice.id)}:${Number(notice.revision) || 0}`;
         if (key === this.updateNoticeKey && this.modals.has('update-notice')) return;
         this.updateNoticeKey = key;
-        const body = createElement('div');
+        const body = createElement('div', {
+            className: 'flex',
+            attributes: { style: 'flex-direction: column; gap: 5px;' },
+        });
         body.append(createElement('p', { text: String(notice.message || `SigMod ${notice.latestClientVersion} is available.`) }));
         const update = createElement('a', {
             className: 'modButton',
@@ -455,10 +468,16 @@ class ModalController extends FeatureController {
             attributes: { href: url, target: '_blank', rel: 'noopener noreferrer' },
         });
         const later = createElement('button', { className: 'modButton', text: 'Later', attributes: { type: 'button' } });
-        body.append(update, later);
-        const dialog = this.open('update-notice', body, { overlay: false });
+        const actions = createElement('div', {
+            className: 'flex',
+            attributes: { style: 'align-items: center; gap: 5px;' },
+        });
+        actions.append(update, later);
+        body.append(actions);
+        const dialog = this.open('update-notice', body, { overlay: false, onClose: () => dismiss() });
         dialog.setAttribute('aria-modal', 'false');
         dialog.setAttribute('role', 'status');
+        dialog.setAttribute('aria-live', 'polite');
         const scope = this.modals.get('update-notice').scope;
         const dismiss = () => {
             this.app.remoteContent?.dismissUpdateNotice(notice);

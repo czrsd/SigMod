@@ -14,7 +14,7 @@ const SIGMOD_DEV = {
 };
 const BUILD = {
     version: 11,
-    release: '11.0.2',
+    release: '11.0.2.1',
     serverVersion: '5.0.0',
     settingsVersion: 3,
 };

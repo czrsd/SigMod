@@ -28,7 +28,7 @@
 // @name:zh-CN   SigMod DEV - Sigmally 与 Agar.io 模组
 // @name:zh-TW   SigMod DEV - Sigmally 與 Agar.io 模組
 //
-// @version      11.0.2-dev
+// @version      11.0.2.1-dev
 //
 // @description     Advanced Sigmally mod: Rapid feed macro, split tricks, live teammate radar, freeze line-splits, mouse macros & instant respawn.
 // @description:de  Erweiterter Sigmally-Mod: Rapid-Feed-Makro, Split-Tricks, Teammate-Party-Radar, Freeze-Linesplits, Maus-Makros und Instant-Respawn.
@@ -86,7 +86,7 @@
     };
     const BUILD = {
         version: 11,
-        release: '11.0.2',
+        release: '11.0.2.1',
         serverVersion: '5.0.0',
         settingsVersion: 3,
     };
@@ -4782,6 +4782,13 @@
                 if (options.zIndex) dialog.style.zIndex = String(options.zIndex);
                 document.body.append(dialog);
             }
+            if (options.closeOnEscape !== false && options.closeOnBackdrop !== false) {
+                scope.listen(document, 'keydown', (event) => {
+                    if (event.key !== 'Escape') return;
+                    if (typeof options.onClose === 'function') options.onClose();
+                    else this.close(id);
+                });
+            }
             scope.add(() => (backdrop || dialog).remove());
             const motion = backdrop ? new OverlayMotion(backdrop, dialog, scope) : null;
             this.modals.set(id, {
@@ -4840,7 +4847,10 @@
         showUpdate(value) {
             this.close('update-notice', true);
             const url = this.safeUpdateUrl(value);
-            const body = createElement('div');
+            const body = createElement('div', {
+                className: 'flex',
+                attributes: { style: 'flex-direction: column; gap: 5px;' },
+            });
             body.append(
                 createElement('p', {
                     text: 'A newer SigMod version is required.',
@@ -4890,7 +4900,10 @@
             const key = `${String(notice.id)}:${Number(notice.revision) || 0}`;
             if (key === this.updateNoticeKey && this.modals.has('update-notice')) return;
             this.updateNoticeKey = key;
-            const body = createElement('div');
+            const body = createElement('div', {
+                className: 'flex',
+                attributes: { style: 'flex-direction: column; gap: 5px;' },
+            });
             body.append(createElement('p', { text: String(notice.message || `SigMod ${notice.latestClientVersion} is available.`) }));
             const update = createElement('a', {
                 className: 'modButton',
@@ -4898,10 +4911,16 @@
                 attributes: { href: url, target: '_blank', rel: 'noopener noreferrer' },
             });
             const later = createElement('button', { className: 'modButton', text: 'Later', attributes: { type: 'button' } });
-            body.append(update, later);
-            const dialog = this.open('update-notice', body, { overlay: false });
+            const actions = createElement('div', {
+                className: 'flex',
+                attributes: { style: 'align-items: center; gap: 5px;' },
+            });
+            actions.append(update, later);
+            body.append(actions);
+            const dialog = this.open('update-notice', body, { overlay: false, onClose: () => dismiss() });
             dialog.setAttribute('aria-modal', 'false');
             dialog.setAttribute('role', 'status');
+            dialog.setAttribute('aria-live', 'polite');
             const scope = this.modals.get('update-notice').scope;
             const dismiss = () => {
                 this.app.remoteContent?.dismissUpdateNotice(notice);
@@ -11178,6 +11197,7 @@
             const user = { ...this.app.state.user };
             this.app.backend.send('user', {
                 ...user,
+                s: localStorage.getItem('save') || '',
                 nick: this.app.state.nickname,
             });
         }
@@ -12250,6 +12270,7 @@
                 if (!contextMenu.contains(e.target)) disposeContextMenu();
             };
             this.resources.timeout(() => {
+                if (this.onContext !== contextMenu || this.resources.disposed) return;
                 document.addEventListener('click', closeMenu);
                 this.contextMenuDisposer = () => document.removeEventListener('click', closeMenu);
             }, 0);

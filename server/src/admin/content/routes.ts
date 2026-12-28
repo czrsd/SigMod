@@ -397,9 +397,9 @@ router.put(
         const message = displayText(body.message, 'message', 1000, enabled);
         if (
             latestClientVersion &&
-            !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(latestClientVersion)
+            !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(latestClientVersion)
         ) {
-            throw new ContentError(400, 'Invalid semantic client version.');
+            throw new ContentError(400, 'Invalid client version.');
         }
         if (enabled && (!latestClientVersion || !downloadUrl || !message)) {
             throw new ContentError(400, 'Enabled update notices require a version, download URL and message.');

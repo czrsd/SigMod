@@ -323,7 +323,13 @@ export function UsersDirectory({ mode }: { mode: Mode }) {
                             <Search size={16} />
                             <Input
                                 aria-label="Search users"
-                                placeholder="Search users…"
+                                placeholder={
+                                    active
+                                        ? 'Search nick, server, tag, score, date, IP…'
+                                        : mod
+                                          ? 'Search username, role, badge, date, ID…'
+                                          : 'Search name, nick, email, clan, number, date…'
+                                }
                                 value={search}
                                 onChange={(event) => setSearch(event.target.value)}
                                 maxLength={200}

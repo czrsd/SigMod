@@ -174,13 +174,15 @@ class RemoteContentController {
         const parse = (value) => {
             const match = String(value ?? '')
                 .trim()
-                .match(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
-            return match ? { numbers: match.slice(1, 4).map(Number), prerelease: match[4] ? match[4].split('.') : [] } : null;
+                .match(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+            return match
+                ? { numbers: [match[1], match[2], match[3], match[4] ?? '0'].map(Number), prerelease: match[5] ? match[5].split('.') : [] }
+                : null;
         };
         const a = parse(left);
         const b = parse(right);
         if (!a || !b) return null;
-        for (let i = 0; i < 3; i += 1) if (a.numbers[i] !== b.numbers[i]) return a.numbers[i] < b.numbers[i] ? -1 : 1;
+        for (let i = 0; i < 4; i += 1) if (a.numbers[i] !== b.numbers[i]) return a.numbers[i] < b.numbers[i] ? -1 : 1;
         if (!a.prerelease.length || !b.prerelease.length)
             return a.prerelease.length === b.prerelease.length ? 0 : a.prerelease.length ? -1 : 1;
         const len = Math.max(a.prerelease.length, b.prerelease.length);

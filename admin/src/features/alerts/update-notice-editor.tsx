@@ -146,7 +146,7 @@ function NoticeEditorForm({
                     </Field>
                     {(draft.latestClientVersion.trim() || draft.enabled) && !isSemver(draft.latestClientVersion.trim()) && (
                         <p className="field-error" role="alert">
-                            Enter a valid semantic version.
+                            Enter a valid version (e.g. 11.0.2 or 11.0.2.1).
                         </p>
                     )}
                     <Field label="Download URL" htmlFor="notice-url">

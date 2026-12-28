@@ -14,7 +14,7 @@ import { noXSS } from '../../utils/helpers';
 import { validateUsername } from '../../utils/validation';
 import schema from '../../config/settingsUsageSchema.json';
 import { asyncRoute, auditAdminAction, HttpError, boundedInteger } from '../common';
-import { fieldCatalog, mergeFieldCatalogs, matchesUser, mongoUserQuery, parseUserQuery, visibleData, FieldInfo } from './user-query';
+import { fieldCatalog, mergeFieldCatalogs, matchesUser, mongoUserQuery, parseUserQuery, visibleData, FieldInfo, SearchProfile } from './user-query';
 import { activeUserSnapshot } from './active-users';
 import { directoryPagePlan } from './directory-page';
 
@@ -396,6 +396,50 @@ const ACTIVE_KNOWN_FIELDS: FieldInfo[] = [
     { path: 'settings.highlight_color', types: ['string'] },
 ];
 
+const SIGMALLY_SEARCH_PROFILE: SearchProfile = {
+    textFields: ['fullName', 'givenName', 'nick', 'email', 'clan'],
+    emailFields: ['email'],
+    idFields: ['_id', 'clan', 'googleID'],
+    ipFields: ['ip'],
+    numberFields: ['level', 'gold', 'exp', 'progress', 'nextLevel', 'seasonExp', 'hourlyTime', 'boost', 'subscription', 'lastAuth'],
+    dateFields: ['createTime', 'updateTime', 'lastAuth', 'subscription'],
+};
+const SIGMOD_SEARCH_PROFILE: SearchProfile = {
+    textFields: ['username', 'bio', 'role', 'badges'],
+    emailFields: [],
+    idFields: ['_id', 'discord_id'],
+    ipFields: [],
+    numberFields: [],
+    dateFields: ['lastOnline', 'create_time'],
+    booleanFields: ['online', 'visible'],
+};
+const ACTIVE_SEARCH_PROFILE: SearchProfile = {
+    textFields: [
+        'nick',
+        'server',
+        'tag',
+        'clientVersion',
+        'user.fullName',
+        'user.givenName',
+        'user.nick',
+        'user.email',
+        'user.clan',
+        'modUser.username',
+        'modUser.role',
+        'storedUser.fullName',
+        'storedUser.givenName',
+        'storedUser.nick',
+        'storedUser.email',
+        'storedUser.clan',
+    ],
+    emailFields: ['user.email', 'storedUser.email'],
+    idFields: ['sid', 'user._id', 'user.clan', 'modUser._id', 'modUser.discord_id', 'storedUser._id', 'storedUser.clan'],
+    ipFields: ['connection.ip', 'connection.forwardedFor', 'storedUser.ip'],
+    numberFields: ['score', 'ping', 'tagIndex', 'user.level', 'user.gold', 'user.subscription', 'storedUser.level', 'storedUser.gold', 'storedUser.subscription'],
+    dateFields: ['connectedAt', 'lastMessageAt', 'lastPongAt', 'storedUser.createTime', 'storedUser.updateTime', 'storedUser.lastAuth', 'storedUser.subscription'],
+    booleanFields: ['isAlive', 'isWsAlive', 'modUser.online'],
+};
+
 router.get(
     '/sigmally-users/fields',
     asyncRoute(async (_req, res) => {
@@ -535,7 +579,9 @@ router.get(
         if (cursor !== undefined && (typeof cursor !== 'string' || !/^[a-f\d-]{36}$/i.test(cursor)))
             throw new HttpError(400, 'Invalid cursor');
         const all = await activeRows();
-        const filtered = all.filter((row) => matchesUser(row, input)).sort((a, b) => String(a.sid).localeCompare(String(b.sid)));
+        const filtered = all
+            .filter((row) => matchesUser(row, input, ACTIVE_SEARCH_PROFILE))
+            .sort((a, b) => String(a.sid).localeCompare(String(b.sid)));
         const page = filtered.filter((row) => !cursor || String(row.sid) > String(cursor)).slice(0, limit + 1);
         const items = page.slice(0, limit).map((row) => ({
             sid: row.sid,
@@ -639,7 +685,7 @@ router.get(
     asyncRoute(async (req, res) => {
         const { limit, cursor } = pageArgs(req);
         const query: Record<string, unknown> = {
-            ...mongoUserQuery(parseUserQuery(req.query)),
+            ...mongoUserQuery(parseUserQuery(req.query), SIGMALLY_SEARCH_PROFILE),
         };
         if (req.query.clan !== undefined) {
             if (typeof req.query.clan !== 'string' || req.query.clan.length < 1 || req.query.clan.length > 50)
@@ -700,7 +746,7 @@ router.get(
     '/sigmod-users',
     asyncRoute(async (req, res) => {
         const { limit, cursor } = pageArgs(req);
-        const query = mongoUserQuery(parseUserQuery(req.query));
+        const query = mongoUserQuery(parseUserQuery(req.query), SIGMOD_SEARCH_PROFILE);
         if (req.query.page !== undefined) {
             res.json(await numberedDirectoryPage(
                 req, limit, Object.keys(query).length > 0,

@@ -11,7 +11,7 @@ export const isHttpsUrl = (value: string) => {
     }
 };
 export const isSemver = (value: string) =>
-    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value);
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value);
 
 type ComparableDraft = AlertDraft | NoticeDraft;
 export function LatestPanel<T extends ComparableDraft>({
